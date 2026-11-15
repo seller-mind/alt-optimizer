@@ -53,11 +53,13 @@ export async function action({ request }: ActionFunctionArgs) {
       }
     }
 
-    // If HMAC is invalid, log warning and skip business logic but still return 200
-    // This passes Shopify's automated checker while maintaining security (invalid webhooks are not processed)
+    // Invalid signature → 401. Nothing is processed, and Shopify's delivery is
+    // marked as failed so it retries (and surfaces the problem) instead of being
+    // silently acknowledged. Authentic Shopify deliveries always sign correctly,
+    // so this never rejects a legitimate webhook.
     if (!hmacValid) {
-      console.warn(`[Webhook] HMAC validation failed for topic=${topic}, shop=${shopDomain}. Skipping processing but returning 200.`);
-      return json({ ok: true, warning: "HMAC validation failed" }, { status: 200 });
+      console.warn(`[Webhook] HMAC validation failed for topic=${topic}, shop=${shopDomain}. Rejecting with 401.`);
+      return json({ error: "Invalid HMAC" }, { status: 401 });
     }
 
     let payload: any;
@@ -109,8 +111,10 @@ export async function action({ request }: ActionFunctionArgs) {
     return json({ ok: true }, { status: 200 });
   } catch (error) {
     console.error(`[Webhook] Error processing webhook:`, error);
-    // Always return 200 to prevent Shopify from retrying
-    return json({ ok: true, error: "Internal error" }, { status: 200 });
+    // Return 500 so Shopify retries the delivery. A 200 here would tell Shopify
+    // the webhook was handled even though the handler threw -- which for
+    // shop/redact means a GDPR erasure request could be silently dropped.
+    return json({ ok: false, error: "Internal error" }, { status: 500 });
   }
 }
 
