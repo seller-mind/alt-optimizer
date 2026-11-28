@@ -11,12 +11,18 @@
 // Serving this file also stops the Remix router from throwing a
 // "No route matches URL /robots.txt" error into the runtime logs on every probe.
 
+const SITE = "https://altoptimizer.podcrisp.com";
+
 export const loader = () => {
   const body = [
     "User-agent: *",
     "Allow: /scanner",
     "Allow: /$",
     "Disallow: /",
+    "",
+    // /scanner has no inbound links yet, so a crawler has no other way to
+    // learn it exists. The sitemap is that path.
+    `Sitemap: ${SITE}/sitemap.xml`,
     "",
   ].join("\n");
 

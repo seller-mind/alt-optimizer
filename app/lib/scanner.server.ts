@@ -43,7 +43,7 @@
  */
 
 export const SCANNER_USER_AGENT =
-  "AltOptimizerScanner/1.0 (+https://alt-optimizer.vercel.app/scanner; read-only alt-text audit)";
+  "AltOptimizerScanner/1.0 (+https://altoptimizer.podcrisp.com/scanner; read-only alt-text audit)";
 
 /** Requests time out fast so one slow store can't burn the whole budget. */
 const REQUEST_TIMEOUT_MS = 4000;

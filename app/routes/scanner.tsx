@@ -1,6 +1,7 @@
 import { json } from "@remix-run/node";
 import type { LoaderFunctionArgs, MetaFunction } from "@remix-run/node";
 import { Form, useLoaderData, useNavigation } from "@remix-run/react";
+import { useState } from "react";
 import {
   Page,
   Card,
@@ -8,7 +9,6 @@ import {
   InlineStack,
   Text,
   Button,
-  TextField,
   Banner,
   Badge,
   Divider,
@@ -28,26 +28,115 @@ import type { ScanReport } from "~/lib/scanner.server";
  * robots.txt gate, the request caps and the no-persistence rule.
  */
 
+const SITE = "https://altoptimizer.podcrisp.com";
+const PAGE_URL = `${SITE}/scanner`;
+const PAGE_TITLE = "Free Alt Text Scanner for Shopify Stores — AltOptimizer";
+const PAGE_DESC =
+  "Scan any Shopify store in seconds and see how many product images are missing alt text. Free, no install, no signup, no login.";
+
 export const meta: MetaFunction = () => [
-  { title: "Free Alt Text Scanner for Shopify Stores — AltOptimizer" },
-  {
-    name: "description",
-    content:
-      "Scan any Shopify store in seconds and see how many product images are missing alt text. Free, no install, no signup, no login.",
-  },
+  { title: PAGE_TITLE },
+  { name: "description", content: PAGE_DESC },
   { name: "robots", content: "index, follow" },
+  { tagName: "link", rel: "canonical", href: PAGE_URL },
+
+  // Without these, pasting the scanner URL into Slack, X or a Discord server
+  // renders a bare link with no title and no description. The page is meant to
+  // be shared; a naked link is the difference between a click and a scroll-past.
+  { property: "og:type", content: "website" },
+  { property: "og:site_name", content: "AltOptimizer" },
+  { property: "og:title", content: PAGE_TITLE },
+  { property: "og:description", content: PAGE_DESC },
+  { property: "og:url", content: PAGE_URL },
+  { name: "twitter:card", content: "summary" },
+  { name: "twitter:title", content: PAGE_TITLE },
+  { name: "twitter:description", content: PAGE_DESC },
+
+  {
+    "script:ld+json": {
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      name: "AltOptimizer Free Alt Text Scanner",
+      applicationCategory: "BusinessApplication",
+      applicationSubCategory: "SEO Audit Tool",
+      operatingSystem: "Web browser",
+      url: PAGE_URL,
+      description: PAGE_DESC,
+      isAccessibleForFree: true,
+      offers: {
+        "@type": "Offer",
+        price: "0",
+        priceCurrency: "USD",
+      },
+    },
+  },
+
+  {
+    "script:ld+json": {
+      "@context": "https://schema.org",
+      "@type": "FAQPage",
+      mainEntity: [
+        {
+          "@type": "Question",
+          name: "Is the Shopify alt text scan really free?",
+          acceptedAnswer: {
+            "@type": "Answer",
+            text: "Yes. The scan runs without an account, without installing the app, and without an email address. There is no paid tier of the scan itself.",
+          },
+        },
+        {
+          "@type": "Question",
+          name: "Do I need to install anything or log in?",
+          acceptedAnswer: {
+            "@type": "Answer",
+            text: "No. You type a store domain and the report is built from pages that are already publicly accessible. Nothing is written to the store.",
+          },
+        },
+        {
+          "@type": "Question",
+          name: "What counts as missing alt text?",
+          acceptedAnswer: {
+            "@type": "Answer",
+            text: "Images are sorted into four buckets: no alt text at all, alt text copied from the product title, alt text too short to describe the image, and alt text that actually describes it.",
+          },
+        },
+        {
+          "@type": "Question",
+          name: "Does it work on every Shopify store?",
+          acceptedAnswer: {
+            "@type": "Answer",
+            text: "It works on stores that allow public product pages and do not block the scanner in robots.txt. If the product JSON feed is disabled, the scanner falls back to sampling product pages from the sitemap and labels the result as sampled rather than exact.",
+          },
+        },
+        {
+          "@type": "Question",
+          name: "Is the scanned store's data stored?",
+          acceptedAnswer: {
+            "@type": "Answer",
+            text: "No. The scan reads public pages and returns a report; nothing about the scanned store is persisted.",
+          },
+        },
+      ],
+    },
+  },
 ];
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const url = new URL(request.url);
   const domain = (url.searchParams.get("domain") || "").trim();
 
+  // Printed at the foot of the page. Without a build stamp there is no way to
+  // tell "the fix didn't work" from "the browser is still running yesterday's
+  // bundle" — and that ambiguity has already cost more time on this page than
+  // the bugs did.
+  const build = (process.env.VERCEL_DEPLOYMENT_ID || "dev").slice(-9);
+
   if (!domain) {
-    return json({ domain: "", result: null });
+    return json({ domain: "", result: null, build });
   }
 
   const result = await runScan(domain);
-  return json({ domain, result });
+  return json({ domain, result, build });
 };
 
 /* ------------------------------------------------------------------ */
@@ -72,6 +161,35 @@ function scoreTone(score: number): "critical" | "warning" | "success" {
   if (score < 40) return "critical";
   if (score < 70) return "warning";
   return "success";
+}
+
+/**
+ * Count a CTA click without breaking the page.
+ *
+ * Reuses /api/track, which already swallows every failure and writes only a
+ * path — no shop domain, no IP. The path prefix `/cta/` keeps these rows
+ * separable from ordinary page arrivals, so the funnel can be read as
+ * "scanned" -> "clicked install" instead of one undifferentiated visit count.
+ */
+function trackCta(where: string) {
+  try {
+    const body = JSON.stringify({ path: `/cta/${where}`, ref: "" });
+    if (typeof navigator !== "undefined" && navigator.sendBeacon) {
+      navigator.sendBeacon(
+        "/api/track",
+        new Blob([body], { type: "application/json" })
+      );
+    } else {
+      fetch("/api/track", {
+        method: "POST",
+        body,
+        headers: { "Content-Type": "application/json" },
+        keepalive: true,
+      }).catch(() => {});
+    }
+  } catch {
+    /* instrumentation must never be the reason a page fails */
+  }
 }
 
 function Bar({
@@ -126,6 +244,18 @@ function ReportView({ report }: { report: ScanReport }) {
   const { breakdown } = report;
   const tone = scoreTone(report.coverageScore);
 
+  // What the visitor could actually fix by installing. "ok" is excluded on
+  // purpose: promising to fix images that are already fine would be the first
+  // thing a merchant checks and the last thing they'd forgive.
+  const fixable = breakdown.missing + breakdown.autofilled + breakdown.tooShort;
+
+  // Installing from the App Store listing is the only path that reliably counts
+  // toward the merchant-install figure Shopify now gates new submissions on,
+  // and it puts the screenshots, pricing and privacy policy in front of the
+  // visitor before they hand over a store. A direct OAuth link skips all of
+  // that — and skips the install record with it.
+  const installHref = "https://apps.shopify.com/altoptimizer";
+
   const heroColor =
     tone === "critical" ? "#d72c0d" : tone === "warning" ? "#b98900" : "#008060";
 
@@ -172,6 +302,27 @@ function ReportView({ report }: { report: ScanReport }) {
               </Text>
             </div>
           </InlineStack>
+
+          {/* The score is the moment the visitor decides whether this is their
+              problem. The full CTA sits below the examples, which on a long
+              catalogue can be several screens down — so the offer is repeated
+              here, at the point of maximum attention, with the count of
+              images that actually need fixing. */}
+          {fixable > 0 && (
+            <InlineStack gap="300" blockAlign="center">
+              <Button
+                variant="primary"
+                url={installHref}
+                external
+                onClick={() => trackCta("hero")}
+              >
+                {`Fix ${fixable} images automatically`}
+              </Button>
+              <Text as="span" variant="bodySm" tone="subdued">
+                Free for 50 images a month
+              </Text>
+            </InlineStack>
+          )}
         </BlockStack>
       </Card>
 
@@ -251,16 +402,25 @@ function ReportView({ report }: { report: ScanReport }) {
       <Card>
         <BlockStack gap="300">
           <Text as="h2" variant="headingMd">
-            Want these written for you?
+            {fixable > 0
+              ? "Want these written for you?"
+              : "Nothing to fix — the question is keeping it that way"}
           </Text>
           <Text as="p" variant="bodyMd">
-            AltOptimizer looks at each image and writes alt text that describes
-            what is actually in it — not a copy of the product title. You review
-            before anything is applied, and every change can be rolled back.
+            {fixable > 0
+              ? "AltOptimizer looks at each image and writes alt text that describes what is actually in it — not a copy of the product title. You review before anything is applied, and every change can be rolled back."
+              : "Every image we sampled carries alt text that actually describes it. That drifts with every new product added, because the theme falls back to the product title. AltOptimizer writes real alt text as products go up, so this score doesn't slide back."}
           </Text>
-          <InlineStack gap="300">
-            <Button variant="primary" url="/install">
-              Install on Shopify
+          <InlineStack gap="300" blockAlign="center">
+            <Button
+              variant="primary"
+              url={installHref}
+              external
+              onClick={() => trackCta("footer")}
+            >
+              {fixable > 0
+                ? `Fix ${fixable} images on Shopify`
+                : "Keep it clean on Shopify"}
             </Button>
             <Text as="span" variant="bodySm" tone="subdued">
               Free for 50 images a month
@@ -297,9 +457,16 @@ function ReportView({ report }: { report: ScanReport }) {
 /* ------------------------------------------------------------------ */
 
 export default function ScannerPage() {
-  const { domain, result } = useLoaderData<typeof loader>();
+  const { domain, result, build } = useLoaderData<typeof loader>();
   const navigation = useNavigation();
   const isScanning = navigation.state === "loading";
+
+  // Controlled, not defaultValue. Polaris' TextField writes through its own
+  // onChange; a field that only receives defaultValue focuses and shows a
+  // caret but swallows every keystroke once React hydrates. That is the exact
+  // symptom of a dead input, and it looks like a browser bug rather than a
+  // missing prop — which is why it survived until someone actually typed.
+  const [domainInput, setDomainInput] = useState(domain);
 
   return (
     <Page>
@@ -324,15 +491,48 @@ export default function ScannerPage() {
             <BlockStack gap="300">
               <InlineStack gap="300" blockAlign="end" wrap={false}>
                 <div style={{ flex: 1, minWidth: 240 }}>
-                  <TextField
-                    label="Store domain"
-                    labelHidden
+                  {/* A plain <input>, not Polaris' TextField. Two reasons:
+                      the field must stay typeable even if hydration never
+                      finishes (a native input still accepts keystrokes and the
+                      native GET submit still reaches the loader), and the
+                      funnel's single most important control should not depend
+                      on a component library's internal change plumbing. */}
+                  <input
+                    id="store-domain"
                     name="domain"
+                    type="text"
+                    value={domainInput}
+                    onChange={(event) => setDomainInput(event.currentTarget.value)}
                     placeholder="yourstore.com or yourstore.myshopify.com"
-                    defaultValue={domain}
                     autoComplete="off"
-                    helpText="No install, no login, no access to your Shopify admin. Just the public storefront."
+                    aria-label="Store domain"
+                    style={{
+                      boxSizing: "border-box",
+                      width: "100%",
+                      minHeight: 36,
+                      padding: "6px 12px",
+                      fontFamily: "inherit",
+                      fontSize: 14,
+                      lineHeight: "20px",
+                      color: "#303030",
+                      background: "#fdfdfd",
+                      border: "1px solid #8a8a8a",
+                      borderRadius: 8,
+                      boxShadow: "inset 0 1px 0 rgba(26,26,26,0.07)",
+                      outline: "none",
+                    }}
                   />
+                  <p
+                    style={{
+                      margin: "4px 0 0",
+                      fontSize: 12,
+                      lineHeight: "16px",
+                      color: "#616161",
+                    }}
+                  >
+                    No install, no login, no access to your Shopify admin. Just
+                    the public storefront.
+                  </p>
                 </div>
                 <Button submit variant="primary" loading={isScanning}>
                   {isScanning ? "Scanning…" : "Scan my store"}
@@ -381,6 +581,19 @@ export default function ScannerPage() {
             </BlockStack>
           </Card>
         )}
+        {/* Build stamp. Small, grey, and deliberately boring — it exists so a
+            stale bundle is visible instead of being argued about. */}
+        <p
+          style={{
+            margin: 0,
+            fontSize: 11,
+            lineHeight: "14px",
+            color: "#8a8a8a",
+            textAlign: "center",
+          }}
+        >
+          {`build ${build}`}
+        </p>
       </BlockStack>
     </Page>
   );
