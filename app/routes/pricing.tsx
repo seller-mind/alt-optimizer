@@ -11,12 +11,20 @@ import { useLoaderData } from "@remix-run/react";
  */
 
 export const meta = () => [
-  { title: "Pricing — AltOptimizer" },
+  { title: "Pricing — AltOptimizer | Free, then $9 / $19 / $49" },
   {
     name: "description",
     content:
       "AltOptimizer pricing: start free with 50 AI generations per month. Starter $9, Professional $19, Business $49.",
   },
+];
+
+// The canonical matters here more than on /scanner: this page exists to be
+// linked from directory listings, and those listings routinely append tracking
+// parameters. Without a canonical, every ?utm_source= variant counts as a
+// separate URL and the page's signals get split across them.
+export const links = () => [
+  { rel: "canonical", href: "https://altoptimizer.podcrisp.com/pricing" },
 ];
 
 type Plan = {
@@ -26,6 +34,33 @@ type Plan = {
   quota: number;
   tagline: string;
 };
+
+// Structured data for the pricing page (2026-11-28).
+//
+// /scanner has carried SoftwareApplication + FAQPage since launch; this page,
+// which is where a directory visitor actually decides whether to install, had
+// none. The offers are built from the same `plans` array the page renders, and
+// that array mirrors app/constants.ts -- the file Shopify actually bills
+// against. Deriving them instead of hard-coding a second copy means the markup
+// cannot drift away from the prices a visitor sees.
+const structuredData = (plans: Plan[]) => ({
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  name: "AltOptimizer",
+  applicationCategory: "BusinessApplication",
+  applicationSubCategory: "SEO Audit Tool",
+  operatingSystem: "Shopify",
+  url: "https://altoptimizer.podcrisp.com/pricing",
+  description:
+    "Shopify app that scans a catalogue for images AI search and screen readers cannot read, then writes per-image and per-variant alt text, with review before writing and one-step rollback.",
+  offers: plans.map((plan) => ({
+    "@type": "Offer",
+    name: plan.name,
+    price: String(plan.price),
+    priceCurrency: "USD",
+    description: `${plan.quota.toLocaleString("en-US")} AI generations per month`,
+  })),
+});
 
 export const loader = async () => {
   const plans: Plan[] = [
@@ -161,6 +196,12 @@ export default function PricingPage() {
 
   return (
     <div style={s.page}>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(structuredData(plans)),
+        }}
+      />
       <h1 style={s.h1}>Pricing</h1>
       <p style={s.sub}>
         Every plan includes the full app: catalogue scan, AI readability scoring,

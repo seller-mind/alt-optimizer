@@ -22,7 +22,7 @@ export const loader = async () => {
 };
 
 // Routes that should NOT be wrapped by App Bridge
-const STANDALONE_ROUTES = ["/auth", "/install", "/privacy", "/terms", "/healthcheck", "/scanner"];
+const STANDALONE_ROUTES = ["/auth", "/install", "/privacy", "/terms", "/healthcheck", "/scanner", "/pricing"];
 
 export default function App() {
   const { apiKey } = useLoaderData<typeof loader>();
@@ -40,7 +40,16 @@ export default function App() {
           <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
           <meta http-equiv="Pragma" content="no-cache" />
           <meta http-equiv="Expires" content="0" />
-          <title>AltOptimizer v2.1.1 - AI Product Optimizer</title>
+          {/* /scanner and /pricing ship their own <title> through meta(). The
+              hard-coded one below would sit earlier in the head and win, so
+              those pages would rank under the app's name instead of what they
+              actually do. /pricing was added here on 2026-11-28: it was not in
+              STANDALONE_ROUTES either, so it rendered through the embedded-app
+              branch, where the hard-coded title is unconditional and always
+              beat the page's own meta(). */}
+          {pathname.startsWith("/scanner") || pathname.startsWith("/pricing") ? null : (
+            <title>AltOptimizer v2.1.1 - AI Product Optimizer</title>
+          )}
           <Meta />
           <Links />
         </head>
