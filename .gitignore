@@ -100,3 +100,4 @@ _tmp_*
 # Test files with potential credentials
 sync_test.ts
 *_test.ts
+.stats-key.txt

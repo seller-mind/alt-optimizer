@@ -12,6 +12,7 @@ import { AppProvider } from "@shopify/shopify-app-remix/react";
 import { Frame } from "@shopify/polaris";
 import polarisStyles from "@shopify/polaris/build/esm/styles.css?url";
 import en from "@shopify/polaris/locales/en.json";
+import { Analytics } from "@vercel/analytics/react";
 
 export const links = () => [{ rel: "stylesheet", href: polarisStyles }];
 
@@ -59,6 +60,16 @@ export default function App() {
           </AppProvider>
           <ScrollRestoration />
           <Scripts />
+          {/* Vercel Web Analytics (2026-11-29).
+              This replaces a hand-rolled counter that posted one row per visit
+              to our own Postgres. That version made the app own the storage
+              growth, and it left a public unauthenticated write endpoint on the
+              internet. The official package sends events to Vercel instead:
+              nothing to prune, nothing to rate-limit, and Hobby's 50k
+              events/month cannot produce an overage bill -- collection simply
+              pauses. Rendered only in this standalone branch, so merchant
+              traffic inside the Shopify admin is never counted. */}
+          <Analytics />
         </body>
       </html>
     );
