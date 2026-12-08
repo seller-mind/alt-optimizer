@@ -145,7 +145,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     return await billing.request({ plan, isTest, returnUrl });
   }
 
-  const { session } = await authenticate.admin(request);
+  const { session, billing, admin } = await authenticate.admin(request);
   const shop = await getOrCreateShop(session.shop);
 
   if (intent === "update_locale") {
@@ -155,6 +155,67 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       data: { locale },
     });
     return json({ success: true, message: "Language preference updated." });
+  }
+
+  if (intent === "request_refund") {
+    if (shop.planType === "free" || !shop.chargeId) {
+      return json(
+        { success: false, error: "You are on the Free plan — there is nothing to refund." },
+        { status: 400 }
+      );
+    }
+
+    const isTest = await isPartnerDevelopmentStore(admin);
+    const refundedPlanType = shop.planType;
+    const refundedChargeId = shop.chargeId;
+    const refundedAmount = PLANS[refundedPlanType]?.price ?? 0;
+
+    // Cancel immediately with proration: stops every future charge and credits
+    // the unused part of the current cycle back to the merchant's Shopify bill.
+    try {
+      await billing.cancel({
+        subscriptionId: refundedChargeId,
+        isTest,
+        prorate: true,
+      });
+    } catch (error: any) {
+      console.error(`[Refund] billing.cancel failed for ${session.shop}: ${error?.message}`);
+      return json(
+        {
+          success: false,
+          error:
+            "We could not cancel the subscription automatically. Please email support@altoptimizer.app and we will refund you manually.",
+        },
+        { status: 500 }
+      );
+    }
+
+    // Record before downgrading so the audit trail survives the shop update.
+    try {
+      await prisma.refundRequest.create({
+        data: {
+          shopId: shop.id,
+          shopDomain: session.shop,
+          chargeId: refundedChargeId,
+          planType: refundedPlanType,
+          amountUsd: refundedAmount,
+          status: "requested",
+        },
+      });
+    } catch (error: any) {
+      console.warn(`[Refund] Could not record refund for ${session.shop}: ${error?.message}`);
+    }
+
+    await prisma.shop.update({
+      where: { id: shop.id },
+      data: { planType: "free", chargeId: null },
+    });
+
+    return json({
+      success: true,
+      message:
+        "Subscription cancelled. The unused portion of this billing cycle has been credited to your Shopify bill and your account is back on the Free plan.",
+    });
   }
 
   if (intent === "delete_my_data") {
@@ -183,6 +244,7 @@ export default function SettingsPage() {
 
   const [selectedLocale, setSelectedLocale] = useState(locale);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [showRefundConfirm, setShowRefundConfirm] = useState(false);
 
   const handleUpdateLocale = useCallback(() => {
     const formData = new FormData();
@@ -321,6 +383,55 @@ export default function SettingsPage() {
                   Plan changes are billed through Shopify and appear on your regular Shopify
                   invoice. Downgrading to Free is done from Shopify admin → Apps → AltOptimizer.
                 </Text>
+
+                {planType !== "free" && (
+                  <>
+                    <Divider />
+                    <BlockStack gap="200">
+                      <Text as="h3" variant="headingSm">
+                        Refund
+                      </Text>
+                      <Text as="p" variant="bodySm" tone="subdued">
+                        Not working out? Request a refund and we cancel your subscription right
+                        away — the unused portion of this billing cycle is credited back to your
+                        Shopify bill and your account drops to the Free plan. No questions asked.
+                      </Text>
+                      {!showRefundConfirm ? (
+                        <Button tone="critical" onClick={() => setShowRefundConfirm(true)}>
+                          Request refund
+                        </Button>
+                      ) : (
+                        <BlockStack gap="200">
+                          <Banner tone="warning" title="Cancel and refund now?">
+                            <Text as="p">
+                              Your {usage.planName} subscription ends immediately, the unused part
+                              of this cycle is credited back, and your account moves to the Free
+                              plan. You can upgrade again at any time.
+                            </Text>
+                          </Banner>
+                          <InlineStack gap="200">
+                            <Button
+                              tone="critical"
+                              variant="primary"
+                              loading={isProcessing}
+                              onClick={() => {
+                                const fd = new FormData();
+                                fd.set("intent", "request_refund");
+                                submit(fd, { method: "post" });
+                                setShowRefundConfirm(false);
+                              }}
+                            >
+                              Yes, refund me
+                            </Button>
+                            <Button onClick={() => setShowRefundConfirm(false)}>
+                              Keep my plan
+                            </Button>
+                          </InlineStack>
+                        </BlockStack>
+                      )}
+                    </BlockStack>
+                  </>
+                )}
               </BlockStack>
             </BlockStack>
           </Card>

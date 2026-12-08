@@ -46,6 +46,7 @@ model Shop {
   products        Product[]
   backupSnapshots BackupSnapshot[]
   usageMetrics    UsageMetric[]
+  refundRequests  RefundRequest[]
 
   @@map("shops")
 }
@@ -124,4 +125,21 @@ model UsageMetric {
 
   @@unique([shopId, date])
   @@map("usage_metrics")
+}
+
+/// Audit trail for self-serve refunds. Written before the shop is downgraded so
+/// the record survives any later change to the shop row.
+model RefundRequest {
+  id          Int      @id @default(autoincrement())
+  shopId      Int      @map("shop_id")
+  shopDomain  String   @map("shop_domain")
+  chargeId    String?  @map("charge_id")
+  planType    String   @map("plan_type")
+  amountUsd   Int      @default(0) @map("amount_usd")
+  status      String   @default("requested")
+  requestedAt DateTime @default(now()) @map("requested_at")
+
+  shop Shop @relation(fields: [shopId], references: [id], onDelete: Cascade)
+
+  @@map("refund_requests")
 }
