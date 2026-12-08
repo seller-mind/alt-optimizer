@@ -1,7 +1,7 @@
 # Shopify App Configuration
 
 client_id = "bf1b9b6eef0ca0ed0584705f23681ddd"
-application_url = "https://alt-optimizer.vercel.app"
+application_url = "https://altoptimizer.podcrisp.com"
 embedded = true
 name = "AltOptimizer"
 description = "Make your product images readable to AI. Find the images ChatGPT and Google cannot understand, then fix them with SEO-optimized alt text, product tags, and JSON-LD structured data."
@@ -12,14 +12,20 @@ automatically_update_urls_on_dev = true
 
 [auth]
 redirect_urls = [
-  "https://alt-optimizer.vercel.app/auth/callback"
+  "https://altoptimizer.podcrisp.com/auth/callback"
 ]
 
 [access_scopes]
 scopes = "read_products,write_products,read_themes,write_themes"
 
+# Declares the servers this app's storefront code loads from or contacts.
+# The injected JSON-LD snippet is pure Liquid (server-rendered from a metafield),
+# so no external host is contacted. An empty list is a valid declaration.
+[network_access]
+allowed_sources = []
+
 [webhooks]
-api_version = "2026-07"
+api_version = "2026-10"
 
   [[webhooks.subscriptions]]
   topics = ["app/uninstalled"]
@@ -35,4 +41,4 @@ api_version = "2026-07"
 embedded = false
 
 [app_preferences]
-url = "https://alt-optimizer.vercel.app"
+url = "https://altoptimizer.podcrisp.com"
