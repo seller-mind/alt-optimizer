@@ -63,6 +63,28 @@ export async function createBackup(shopId: number): Promise<{
   };
 }
 
+/**
+ * Guarantees the shop has a snapshot no older than 24h before any bulk write
+ * to Shopify (auto-apply or bulk approve). Cheap when a recent snapshot exists:
+ * a single indexed lookup. Skipped entirely if one was taken within the window.
+ */
+export async function ensureRecentBackup(
+  shopId: number
+): Promise<{ created: boolean; recordCount?: number }> {
+  const recent = await prisma.backupSnapshot.findFirst({
+    where: {
+      shopId,
+      createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
+    },
+    select: { id: true },
+  });
+
+  if (recent) return { created: false };
+
+  const backup = await createBackup(shopId);
+  return { created: true, recordCount: backup.recordCount };
+}
+
 export async function listBackups(shopId: number): Promise<
   Array<{
     id: number;

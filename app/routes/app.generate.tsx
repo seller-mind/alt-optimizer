@@ -6,12 +6,13 @@ import {
   Select, Banner, ProgressBar, Badge, Thumbnail, IndexTable,
   FormLayout, ChoiceList, List, Modal, Pagination, Box,
 } from "@shopify/polaris";
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { authenticate } from "~/shopify.server";
 import prisma from "~/db.server";
 import { analyzeImage, generateTags, generateJsonLd } from "~/services/openai.server";
 import { updateImageAltText, updateProductTags, writeProductJsonLd, injectJsonLdToTheme } from "~/services/shopify.server";
 import { checkQuota, enforceQuota, incrementUsage, QuotaExceededError } from "~/services/billing.server";
+import { ensureRecentBackup } from "~/services/backup.server";
 import { getOrCreateShop } from "~/utils/shop.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
@@ -97,6 +98,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     let imageIds = formData.getAll("imageIds") as string[];
     const autoApply = formData.get("autoApply") === "true";
 
+    // Cursor paging: the client replays the action with the last processed id
+    // until a response reports no more work. Cursor paging (not OFFSET) keeps
+    // the scan stable while rows drop out of the filter as they get applied.
+    const rawLastId = parseInt(String(formData.get("lastId") || "0"), 10);
+    const lastId = Number.isFinite(rawLastId) && rawLastId > 0 ? rawLastId : 0;
+
     if (imageIds.length === 0) {
       const scope = formData.get("scope");
       const productIdsRaw = formData.getAll("productIds") as string[];
@@ -114,6 +121,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           ...(scope === "all" || productIds.length === 0
             ? { OR: [{ altTextOriginal: null }, { status: "pending" }] }
             : {}),
+          id: { gt: lastId },
         },
         select: { id: true },
         orderBy: { id: "asc" },
@@ -144,6 +152,15 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
     const imageIdsArray = imageIds.map((id) => parseInt(id, 10));
     const CONCURRENCY = 3;
+    // Leave headroom under the platform function timeout so the request can
+    // still return a resumable payload instead of being killed mid-flight.
+    const TIME_BUDGET_MS = 40_000;
+    const startedAt = Date.now();
+
+    // Snapshot before the first bulk write so a rollback point always exists.
+    if (autoApply && imageIdsArray.length > 0) {
+      await ensureRecentBackup(shop.id);
+    }
 
     const processImage = async (imageId: number) => {
       const image = await prisma.productImage.findUnique({
@@ -186,6 +203,10 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           },
         });
 
+        // Meter immediately per image: a long batch can be cut off by the
+        // platform timeout, and a single end-of-batch meter call would be lost.
+        await incrementUsage(shop.id, "images", 1);
+
         return {
           imageId,
           imageSrc: image.src,
@@ -220,24 +241,33 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       }
     };
 
-    // Process images in batches of CONCURRENCY
+    // Process images in batches of CONCURRENCY, stopping on the time budget.
+    let processedCount = 0;
     for (let i = 0; i < imageIdsArray.length; i += CONCURRENCY) {
+      if (Date.now() - startedAt > TIME_BUDGET_MS) break;
       const batch = imageIdsArray.slice(i, i + CONCURRENCY);
       const batchResults = await Promise.all(batch.map((imageId) => processImage(imageId)));
       results.push(...batchResults.filter((r): r is NonNullable<typeof r> => r !== null));
+      processedCount += batch.length;
     }
 
     const successCount = results.filter((r) => r.success).length;
     const failedResults = results.filter((r) => !r.success);
+    const remaining = Math.max(0, imageIdsArray.length - processedCount);
+    const nextLastId = processedCount > 0 ? imageIdsArray[processedCount - 1] : lastId;
+    // A full page means the cursor may still have work behind it.
+    const hasMore = remaining > 0 || imageIdsArray.length === 500;
 
-    if (successCount > 0) {
-      await incrementUsage(shop.id, "images", successCount);
-    }
+    // Usage is metered per image inside processImage, so nothing to add here.
 
     return json({
       success: successCount > 0,
       generated: successCount,
-      total: imageIds.length,
+      total: imageIdsArray.length,
+      processed: processedCount,
+      remaining,
+      hasMore,
+      nextLastId,
       results,
       error: successCount === 0 && failedResults.length > 0
         ? failedResults.map((r) => r.error).filter(Boolean).join("; ")
@@ -298,6 +328,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           console.warn(`[AltOptimizer] Failed to sync tags to Shopify for product ${productId}:`, tagErr);
         }
 
+        await incrementUsage(shop.id, "tags", 1);
+
         results.push({
           productId,
           productTitle: product.title,
@@ -317,9 +349,6 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     }
 
     const successCount = results.filter((r) => r.success).length;
-    if (successCount > 0) {
-      await incrementUsage(shop.id, "tags", successCount);
-    }
 
     return json({
       success: true,
@@ -381,6 +410,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           console.warn(`[AltOptimizer] Failed to write JSON-LD metafield for product ${productId}:`, metaErr);
         }
 
+        await incrementUsage(shop.id, "jsonld", 1);
         successCount++;
       } catch {
         // Continue with next product
@@ -388,7 +418,6 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     }
 
     if (successCount > 0) {
-      await incrementUsage(shop.id, "jsonld", successCount);
       // Inject JSON-LD snippet into theme (idempotent, first time only)
       try {
         await injectJsonLdToTheme(admin);
@@ -467,10 +496,12 @@ export default function GeneratePage() {
   // Show quota info modal when quota exceeded
   const showQuotaModal = actionData && !actionData.success && (actionData as any).quotaExceeded;
 
-  const handleGenerate = useCallback(() => {
+  const lastAutoOffset = useRef(-1);
+
+  const buildGenerateForm = useCallback((lastId: number) => {
     const formData = new FormData();
     formData.set("intent", generationType === "alt_text" ? "generate_alt" : generationType === "tags" ? "generate_tags" : "generate_jsonld");
-    formData.set("autoApply", autoApply);
+    formData.set("autoApply", String(autoApply));
 
     if (selectedIds.size > 0) {
       selectedIds.forEach((id) => formData.append("productIds", id));
@@ -478,8 +509,28 @@ export default function GeneratePage() {
       formData.set("scope", "all");
     }
 
-    submit(formData, { method: "post" });
-  }, [generationType, autoApply, selectedIds, submit]);
+    formData.set("lastId", String(lastId));
+    return formData;
+  }, [generationType, autoApply, selectedIds]);
+
+  const handleGenerate = useCallback(() => {
+    lastAutoOffset.current = -1;
+    submit(buildGenerateForm(0), { method: "post" });
+  }, [buildGenerateForm, submit]);
+
+  // Drain a large catalog across several requests: each response reports
+  // whether work remains, and the client immediately replays the same action
+  // from the returned cursor until the queue is empty.
+  useEffect(() => {
+    if (!actionData) return;
+    const d = actionData as any;
+    if (d.hasMore !== true) return;
+    if (!d.processed || d.processed <= 0) return;
+    const nextLastId = typeof d.nextLastId === "number" ? d.nextLastId : 0;
+    if (lastAutoOffset.current === nextLastId) return;
+    lastAutoOffset.current = nextLastId;
+    submit(buildGenerateForm(nextLastId), { method: "post" });
+  }, [actionData, buildGenerateForm, submit]);
 
   return (
     <Page title="AI Generation" subtitle="Generate alt text, tags, and structured data">
@@ -737,6 +788,14 @@ export default function GeneratePage() {
                       <Text as="p">
                         Structured data has been saved to your products and injected into your storefront theme.
                         Visit any product page to see the JSON-LD in the page source.
+                      </Text>
+                    </Banner>
+                  )}
+
+                  {(actionData as any)?.hasMore && (
+                    <Banner tone="info" title="Still processing">
+                      <Text as="p">
+                        {(actionData as any).processed} images handled in this pass. The next batch is starting automatically — keep this tab open until the counter stops moving.
                       </Text>
                     </Banner>
                   )}

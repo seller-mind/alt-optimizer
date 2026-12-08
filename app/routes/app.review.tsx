@@ -26,6 +26,7 @@ import { useState, useCallback, useMemo } from "react";
 import { authenticate } from "~/shopify.server";
 import prisma from "~/db.server";
 import { updateImageAltText } from "~/services/shopify.server";
+import { ensureRecentBackup } from "~/services/backup.server";
 import { getOrCreateShop } from "~/utils/shop.server";
 
 type ReviewFilter = "all" | "pending" | "applied" | "rejected";
@@ -118,6 +119,11 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       const imageIds = formData.getAll("imageIds") as string[];
       let approved = 0;
       let errors = 0;
+
+      // Snapshot before pushing bulk changes to the storefront.
+      if (imageIds.length > 0) {
+        await ensureRecentBackup(shop.id);
+      }
 
       for (const imageIdStr of imageIds) {
         const imageId = parseInt(imageIdStr, 10);
