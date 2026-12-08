@@ -66,7 +66,7 @@ export default function PrivacyPage() {
         <p style={s.p}>• We do not sell, trade, or share your data with any other third parties</p>
 
         <h3 style={s.h3}>7. Contact</h3>
-        <p style={s.p}>For privacy-related inquiries or data deletion requests, please contact the app developer through the Shopify App Store.</p>
+        <p style={s.p}>For privacy-related inquiries or data deletion requests, please contact the app developer at <a href="mailto:haimozhouqiu@outlook.com">haimozhouqiu@outlook.com</a>.</p>
       </div>
     </div>
   );

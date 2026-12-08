@@ -184,7 +184,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         {
           success: false,
           error:
-            "We could not cancel the subscription automatically. Please email support@altoptimizer.app and we will refund you manually.",
+            "We could not cancel the subscription automatically. Please email haimozhouqiu@outlook.com and we will refund you manually.",
         },
         { status: 500 }
       );
@@ -612,6 +612,25 @@ export default function SettingsPage() {
                 Data retention policy: After uninstalling, your data is kept for 30 days.
                 You can request immediate deletion at any time.
               </Text>
+            </BlockStack>
+          </Card>
+        </Layout.Section>
+
+        <Layout.Section>
+          <Card>
+            <BlockStack gap="300">
+              <Text as="h2" variant="headingMd">
+                Need help?
+              </Text>
+              <Text as="p" variant="bodySm" tone="subdued">
+                Something not working, or a question about your plan? Email us and we will get
+                back to you.
+              </Text>
+              <InlineStack>
+                <Button url="mailto:haimozhouqiu@outlook.com" variant="plain">
+                  haimozhouqiu@outlook.com
+                </Button>
+              </InlineStack>
             </BlockStack>
           </Card>
         </Layout.Section>

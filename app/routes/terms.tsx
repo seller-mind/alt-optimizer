@@ -70,7 +70,7 @@ export default function TermsPage() {
         <p style={s.p}>We reserve the right to modify these terms at any time. You will be notified of material changes via the App or email.</p>
 
         <h3 style={s.h3}>9. Contact</h3>
-        <p style={s.p}>For questions about these terms, please contact the app developer through the Shopify App Store.</p>
+        <p style={s.p}>For questions about these terms, please contact the app developer at <a href="mailto:haimozhouqiu@outlook.com">haimozhouqiu@outlook.com</a>.</p>
       </div>
     </div>
   );
