@@ -34,6 +34,7 @@ export const meta: MetaFunction<typeof loader> = ({ data }) => {
     { property: "og:description", content: post.description },
     { property: "og:type", content: "article" },
     { property: "article:published_time", content: post.date },
+    { property: "article:modified_time", content: post.updated ?? post.date },
     { tagName: "link", rel: "canonical", href: canonical },
   ];
 };

@@ -40,6 +40,10 @@ const altTextAlternatives: BlogPost = {
   description:
     "Seven real alternatives to AltText.ai, compared on price per image, platform support, language coverage and what each one does about review and rollback. Every figure comes from the vendor's own pricing page.",
   date: "2026-12-22",
+  // 2026-12-24: added the per-vendor outbound links. Bumped so the sitemap
+  // lastmod and article:modified_time actually move — a silent edit reads to
+  // a crawler as "nothing changed here".
+  updated: "2026-12-24",
   author: "Haimo",
   blocks: [
     {
