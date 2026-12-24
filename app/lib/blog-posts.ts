@@ -18,6 +18,7 @@ export type BlogBlock =
   | { type: "h3"; text: string }
   | { type: "ul"; items: string[] }
   | { type: "table"; head: string[]; rows: string[][] }
+  | { type: "link"; text: string; href: string }
   | { type: "callout"; text: string };
 
 export type BlogPost = {
@@ -70,12 +71,22 @@ const altTextAlternatives: BlogPost = {
       text: "AltOptimizer is a Shopify-only app that scans your catalogue, scores every image for how readable it is to AI search and screen readers, then writes alt text you approve before it touches your store. The part that matters: nothing is written until you say so, and every batch keeps a snapshot you can roll back in one step. It also writes product tags and JSON-LD structured data. Free covers 50 generations a month; Starter is $9 for 300, Professional $19 for 1,000, Business $49 for 5,000. It holds Shopify's Built for Shopify designation. Honest caveat: it launched on 4 November 2026 and has no App Store reviews yet.",
     },
     {
+      type: "link",
+      text: "altoptimizer.podcrisp.com",
+      href: "https://altoptimizer.podcrisp.com/scanner",
+    },
+    {
       type: "h3",
       text: "2. AutoAlt.ai — the European compliance pick",
     },
     {
       type: "p",
       text: "German-hosted, GDPR-framed, and priced in euros from €4.49 a month. Agency plans work out to about €0.021 per image on monthly billing, with credit packs at €0.045–€0.060 per image. It supports over 50 languages and — unusually — eleven platforms including Shopware, TYPO3, Joomla, Drupal and PrestaShop alongside Shopify and WordPress. If you sell into the EU and the European Accessibility Act is the thing keeping you up at night, its positioning fits. The trade-off is that the interface and support lean German-first, and it is not the cheapest per image once you are past the small plans.",
+    },
+    {
+      type: "link",
+      text: "autoalt.ai",
+      href: "https://www.autoalt.ai/",
     },
     {
       type: "h3",
@@ -86,12 +97,22 @@ const altTextAlternatives: BlogPost = {
       text: "Free gives 25 credits a month across unlimited websites — one account, any number of domains, no per-site fee. Pro starts at $5 for 100 credits and scales in flat steps: $16 for 500, $30 for 1,000, $49 for 2,000, up to $189 for 10,000. One credit is one image, and annual billing takes 20% off. Platform coverage is the widest here after AutoAlt: WordPress, Webflow, Craft CMS, Drupal, Shopify, WooCommerce, Magento, PrestaShop, plus Chrome, Firefox and Edge extensions, a REST API and a web snippet. Best fit is an agency or a freelancer running several client sites who does not want to buy a plan per domain.",
     },
     {
+      type: "link",
+      text: "alttextlab.com",
+      href: "https://www.alttextlab.com/",
+    },
+    {
       type: "h3",
       text: "4. AltText.io — credits that never expire",
     },
     {
       type: "p",
       text: "The free tier gives 25 image credits a month plus WordPress plugin and REST API access. Silver is $19 for 600 credits, Gold $49 for 2,000, and Gold adds Getty Images keyword lookup and custom instructions. The detail worth knowing is the one-time packs: 50 credits for $3, 500 for $39, 1,000 for $49, and those balances never expire. For a store that fixes alt text in bursts — a seasonal catalogue refresh, a migration — buying a pack and using it over six months beats a subscription that resets monthly. It is WordPress-first, so Shopify stores lean on the API.",
+    },
+    {
+      type: "link",
+      text: "alttext.io",
+      href: "https://alttext.io/",
     },
     {
       type: "h3",
@@ -102,6 +123,11 @@ const altTextAlternatives: BlogPost = {
       text: "25 credits free, then Bronze at $3.17 a month for 150 credits (2.1¢ each), Silver at $12 for 750 (1.6¢), Gold at $31.17 for 3,000 (1.0¢). At the top tier that is the lowest per-image rate of anything on this list. It reaches WordPress, Shopify, WooCommerce, Magento, OpenCart, Wix, Squarespace, Framer, DatoCMS, Craft CMS, Drupal and Joomla, and it takes GDPR consent seriously enough to ship a cookie settings panel on its own site. The catch is that the cheap rate only exists at 3,000 credits a month — below that you are paying 1.6–2.1¢, which is competitive but not remarkable.",
     },
     {
+      type: "link",
+      text: "writealt.com",
+      href: "https://writealt.com/",
+    },
+    {
       type: "h3",
       text: "6. SEO HERO AI Alt Text Generator — the highest-rated option here",
     },
@@ -110,12 +136,22 @@ const altTextAlternatives: BlogPost = {
       text: "4.8 stars from 175 reviews on the Shopify App Store, free to install, from Designful Inc. It covers accessibility tooling, multi-language alt text and SEO, and it is the option a Shopify merchant is most likely to find on their own — it ranks well in the store's own search. If social proof is how you decide, this is the one with the most of it. What the listing does not make obvious is how billing works once the free allowance runs out, so read the in-app pricing before you scan a large catalogue.",
     },
     {
+      type: "link",
+      text: "apps.shopify.com/ai-alt-text-generator",
+      href: "https://apps.shopify.com/ai-alt-text-generator",
+    },
+    {
       type: "h3",
       text: "7. ATAI ‑ AltText.ai — staying, but scoped down",
     },
     {
       type: "p",
       text: "Worth listing because the honest alternative to leaving AltText.ai is often staying on it with a smaller plan. It carries 4.5 stars from 141 Shopify reviews, covers more than 130 languages, reaches ten-plus platforms including Contentful, DatoCMS and Storyblok, handles SVG and AVIF, and ships an MCP server so Claude or Cursor can call it directly. If you run a headless CMS or need genuinely broad language coverage, nothing here replaces it. The move is to turn off the per-language multiplier on catalogues that do not need it, not to switch.",
+    },
+    {
+      type: "link",
+      text: "alttext.ai",
+      href: "https://alttext.ai/",
     },
     {
       type: "h2",

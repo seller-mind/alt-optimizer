@@ -66,6 +66,15 @@ export const blogStyles: Record<string, CSSProperties> = {
   },
   ul: { fontSize: 16, lineHeight: 1.8, paddingLeft: 22, margin: "0 0 16px" },
   li: { marginBottom: 8, color: "#3a3d3f" },
+  // One-line "official site" link under each vendor entry. Muted and tight so
+  // it reads as a source citation rather than a call to action — the article
+  // compares competitors, and a loud outbound link would look like an ad.
+  linkRow: {
+    fontSize: 14,
+    lineHeight: 1.6,
+    margin: "-6px 0 22px",
+    color: MUTED,
+  },
   table: {
     width: "100%",
     borderCollapse: "collapse" as const,

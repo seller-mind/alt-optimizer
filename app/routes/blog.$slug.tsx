@@ -58,6 +58,22 @@ function renderBlock(block: BlogBlock, i: number) {
           {block.text}
         </p>
       );
+    // Outbound vendor link. nofollow because these are competitors and the
+    // point of the page is the comparison, not passing page rank around.
+    case "link":
+      return (
+        <p key={i} style={s.linkRow}>
+          Official site:{" "}
+          <a
+            href={block.href}
+            rel="nofollow noopener noreferrer"
+            target="_blank"
+            style={s.a}
+          >
+            {block.text}
+          </a>
+        </p>
+      );
     case "ul":
       return (
         <ul key={i} style={s.ul}>
