@@ -133,9 +133,16 @@ export default function BlogPostRoute() {
     headline: post.h1,
     description: post.description,
     datePublished: post.date,
+    dateModified: post.updated ?? post.date,
+    inLanguage: "en",
     author: { "@type": "Person", name: post.author },
     publisher: { "@type": "Organization", name: "AltOptimizer" },
     mainEntityOfPage: `https://altoptimizer.podcrisp.com/blog/${post.slug}`,
+    isPartOf: {
+      "@type": "Blog",
+      name: "AltOptimizer blog",
+      url: "https://altoptimizer.podcrisp.com/blog",
+    },
   };
 
   return (

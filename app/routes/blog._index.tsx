@@ -36,8 +36,25 @@ export const loader = async () => {
 export default function BlogIndex() {
   const { posts } = useLoaderData<typeof loader>();
 
+  const itemList = {
+    "@context": "https://schema.org",
+    "@type": "ItemList",
+    name: "AltOptimizer blog",
+    numberOfItems: posts.length,
+    itemListElement: posts.map((post, i) => ({
+      "@type": "ListItem",
+      position: i + 1,
+      url: `https://altoptimizer.podcrisp.com/blog/${post.slug}`,
+      name: post.title,
+    })),
+  };
+
   return (
     <div style={s.wide}>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(itemList) }}
+      />
       <h1 style={s.h1}>Blog</h1>
       <p style={s.lede}>
         Writing on alt text, image SEO and accessibility for Shopify stores —
