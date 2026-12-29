@@ -43,7 +43,10 @@ const altTextAlternatives: BlogPost = {
   // 2026-12-24: added the per-vendor outbound links. Bumped so the sitemap
   // lastmod and article:modified_time actually move — a silent edit reads to
   // a crawler as "nothing changed here".
-  updated: "2026-12-24",
+  // 2026-12-29: added the per-tool watch-out list and a five-question FAQ.
+  // The product selection and every published figure stay untouched, so the
+  // page keeps the rankings it already earned on this slug.
+  updated: "2026-12-29",
   author: "Haimo",
   blocks: [
     {
@@ -234,6 +237,70 @@ const altTextAlternatives: BlogPost = {
         "Very large catalogue and price per image is the only metric: WriteAlt at 3,000 credits a month, or AltText.ai if you also need headless CMS support.",
         "Deciding on social proof alone: SEO HERO at 4.8 from 175 reviews.",
       ],
+    },
+    {
+      type: "h2",
+      text: "What to watch out for, tool by tool",
+    },
+    {
+      type: "p",
+      text: "Every tool here does the job. These are the things that bite after the trial ends — the part pricing pages leave for you to find out.",
+    },
+    {
+      type: "ul",
+      items: [
+        "AltOptimizer — Shopify only, and it launched on 4 November 2026, so there is no App Store review history to lean on. You are buying the review-and-rollback step, not a track record.",
+        "AutoAlt.ai — the interface and support lean German-first, and the per-image rate stops being competitive once you leave the small plans.",
+        "AltTextLab — unlimited websites, but not unlimited credits. The free 25 a month is shared across every domain you connect, so a multi-site agency burns through it in an afternoon.",
+        "AltText.io — WordPress-first. On Shopify you are working through the REST API, which means a developer or an automation rather than a merchant clicking through a dashboard.",
+        "WriteAlt — the 1.0¢ rate only exists at 3,000 credits a month. Below that you pay 1.6–2.1¢, which is ordinary, and a smaller store ends up paying for a tier it never fills.",
+        "SEO HERO AI — 4.8 stars from 175 reviews is real, but the listing does not spell out what happens once the free allowance runs out. Read the in-app pricing before pointing it at a large catalogue.",
+        "AltText.ai — the product is fine, the metering is the risk. Advanced formats cost two credits and every additional language costs one more, so a three-language catalogue pays triple for the same image.",
+      ],
+    },
+    {
+      type: "h2",
+      text: "FAQ",
+    },
+    {
+      type: "h3",
+      text: "Is AltText.ai a bad choice?",
+    },
+    {
+      type: "p",
+      text: "No. It has more native integrations and more languages than anything else on this list. The question is whether you need that coverage. If you sell on one platform in one language, part of what you pay for is capability you will never touch.",
+    },
+    {
+      type: "h3",
+      text: "What does one credit actually buy?",
+    },
+    {
+      type: "p",
+      text: "One image description. Advanced formats — AVIF, HEIC, SVG, TIFF — cost two credits, each additional language costs one more, and on AltText.ai switching plans forfeits that period's unused plan credits. Run your own catalogue numbers through that before you pick a tier.",
+    },
+    {
+      type: "h3",
+      text: "Can I just ask ChatGPT or Claude for alt text?",
+    },
+    {
+      type: "p",
+      text: "For ten images, yes, and the output is often good. For eight hundred you still export the list, paste it in batches, match every answer back to the right image, and remember what you changed. The tools here exist to delete that loop — not because a general model writes worse alt text, but because it does not know which image is which.",
+    },
+    {
+      type: "h3",
+      text: "Do I need alt text for SEO, or for accessibility?",
+    },
+    {
+      type: "p",
+      text: "Both, and the two overlap almost completely. Alt text is what a screen reader announces and what search engines and AI shopping assistants read about an image. WCAG 2.1 covers it, and in the EU the European Accessibility Act has applied to many online stores since June 2025 — which is why AutoAlt.ai leads with compliance framing.",
+    },
+    {
+      type: "h3",
+      text: "Do variant images need separate alt text?",
+    },
+    {
+      type: "p",
+      text: "Yes. A red and a blue version of the same shirt are different pictures, and someone choosing a colour needs to know which one they are on. Tools that meter per variant charge per variant, so a 400-SKU catalogue with three colourways is a 1,200-image job on those plans — worth knowing before you compare prices.",
     },
     {
       type: "h2",
