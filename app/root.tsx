@@ -23,7 +23,7 @@ export const loader = async () => {
 };
 
 // Routes that should NOT be wrapped by App Bridge
-const STANDALONE_ROUTES = ["/auth", "/install", "/privacy", "/terms", "/healthcheck", "/scanner", "/pricing"];
+const STANDALONE_ROUTES = ["/auth", "/install", "/privacy", "/terms", "/healthcheck", "/scanner", "/pricing", "/blog"];
 
 export default function App() {
   const { apiKey } = useLoaderData<typeof loader>();
@@ -48,7 +48,7 @@ export default function App() {
               STANDALONE_ROUTES either, so it rendered through the embedded-app
               branch, where the hard-coded title is unconditional and always
               beat the page's own meta(). */}
-          {pathname.startsWith("/scanner") || pathname.startsWith("/pricing") ? null : (
+          {pathname.startsWith("/scanner") || pathname.startsWith("/pricing") || pathname.startsWith("/blog") ? null : (
             <title>AltOptimizer v2.1.1 - AI Product Optimizer</title>
           )}
           <Meta />

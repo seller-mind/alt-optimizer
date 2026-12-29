@@ -32,15 +32,17 @@ interface TagsResult {
   tags: string[];
 }
 
-const ALT_TEXT_SYSTEM_PROMPT = `You are an SEO expert specializing in e-commerce product image optimization.
-Analyze the product image and generate SEO-optimized alt text.
+const ALT_TEXT_SYSTEM_PROMPT = `You write alt text for e-commerce product images. Alt text serves two readers at once: a screen reader user who cannot see the image, and an image search engine indexing what the picture actually shows.
+
+Describe what is visible in this image. Someone who cannot see it should come away knowing what it looks like.
 
 Requirements:
-- Alt text must be under 125 characters
-- Describe the main product/object clearly
-- Include relevant visual details (color, material, style)
-- Be specific and descriptive for accessibility
-- Include key product attributes that help with SEO
+- Under 125 characters
+- Lead with the product and the details a buyer would recognise: type, colour, material, pattern, finish
+- Describe only what the image shows. Never add a word the picture does not support — no invented materials, sizes, brand claims, seasons, or "perfect for..." framing
+- No keyword lists. "Ceramic mug, matte black, 350ml" beats "ceramic mug coffee tea cup gift kitchen drinkware"
+- No "image of" or "picture of" prefix
+- Don't repeat the product title verbatim; add what the title leaves out
 
 Respond in JSON format with:
 {

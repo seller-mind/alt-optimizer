@@ -2,7 +2,7 @@ import { json } from "@remix-run/node";
 import { useLoaderData } from "@remix-run/react";
 
 export const loader = async () => {
-  return json({ lastUpdated: "2026-11-10" });
+  return json({ lastUpdated: "2026-12-29" });
 };
 
 const s = {
@@ -33,6 +33,7 @@ export default function PrivacyPage() {
         <p style={s.p}>• It reads only publicly accessible pages of the store you enter: the store&apos;s robots.txt file, its public product feed, and its rendered product pages.</p>
         <p style={s.p}>• It honours the store&apos;s robots.txt. If the store asks automated tools not to scan it, the scan stops and no store data is read.</p>
         <p style={s.p}>• It does not store your store&apos;s data. Scan results are generated on demand and are not written to any database. Results are cached in memory for a few hours so that refreshing the page does not re-scan the store, and that cache is discarded automatically.</p>
+        <p style={s.p}>• It limits how many scans one visitor can run — 10 per hour and 50 per day — so that the page cannot be used to crawl shops in bulk. To count requests it keeps a short one-way hash of the request&apos;s IP address, never the address itself, alongside two counters, in memory, for at most one day. The hash cannot be turned back into an IP address, it is never written to disk or to our database, it is not linked to the store being scanned, and it is cleared when the server process restarts.</p>
         <p style={s.p}>• It does not collect email addresses, names, or any other personal information. The current version has no email capture of any kind.</p>
         <p style={s.p}>• It does not access any Shopify admin, customer, or order data.</p>
         <p style={s.p}>• Requests made by the scanner identify themselves with a User-Agent string that includes a link back to the scanner page.</p>

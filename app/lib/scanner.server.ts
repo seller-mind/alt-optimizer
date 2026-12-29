@@ -64,7 +64,45 @@ const SAMPLE_CONCURRENCY = 6;
 const CACHE_TTL_MS = 1000 * 60 * 60 * 6;
 const cache = new Map<string, { at: number; report: ScanReport }>();
 
-export type AltIssue = "missing" | "autofilled" | "too_short" | "ok";
+/**
+ * What one image looks like. These are deliberately finer-grained than the
+ * single "missing" bucket we shipped first: three different problems were being
+ * counted as one, and each has a different fix.
+ *
+ *   absent     — no alt attribute at all. The theme never rendered one.
+ *   empty      — alt="" is present. Either deliberately decorative, or a widget
+ *                left it blank. Needs a human eye, not a bulk rewrite.
+ *   dropped    — the product record HAS alt text, the rendered page does not.
+ *                The merchant cannot fix this from the admin; the theme or an
+ *                app is discarding the value on the way out.
+ *   autofilled — alt is a copy of the product title.
+ *   duplicate  — the same alt is reused across different images on the page, so
+ *                at most one of them is actually described.
+ *   filename   — the alt is a machine name (IMG_2041.jpg, Screenshot 2024-01-01
+ *                at 10.30.45). Split out from too_short on purpose: the two
+ *                need different fixes. A filename has to be replaced outright;
+ *                a short phrase only has to be finished. Reporting them as one
+ *                number left the owner with a count and no instruction.
+ *   too_short  — present, not a title copy, not a machine name, but says
+ *                nothing useful.
+ *   ok
+ */
+export type AltIssue =
+  | "absent"
+  | "empty"
+  | "dropped"
+  | "autofilled"
+  | "duplicate"
+  | "filename"
+  | "too_short"
+  | "ok";
+
+/**
+ * Who most likely rendered the <img>. Inferred from markup fingerprints, not
+ * authoritative — a widget with no recognisable class lands in "theme" by
+ * default, which under-reports apps rather than inventing them.
+ */
+export type ImageOwner = "theme" | "app" | "unknown";
 
 export type ScanExample = {
   handle: string;
@@ -72,6 +110,8 @@ export type ScanExample = {
   issue: AltIssue;
   /** First alt value found on the page, truncated for display. */
   sampleAlt: string | null;
+  /** Who most likely rendered the worst image on this page. */
+  owner: ImageOwner;
 };
 
 export type ScanReport = {
@@ -84,19 +124,66 @@ export type ScanReport = {
   imagesFound: number;
   /** Product pages we actually fetched and parsed. */
   pagesSampled: number;
-  /** 0-100. Share of sampled images whose alt actually describes the image. */
+  /** 0-100. Share of sampled product photos whose alt actually describes the image. */
   coverageScore: number;
+  /**
+   * "product" when we could pick product photos out of the sampled pages, so
+   * the headline numbers describe product images only. "page" when we could
+   * not, and fell back to every <img> on the page. The two numbers differ a lot
+   * on a banner-heavy theme, so the report always says which one it printed.
+   */
+  scope: "product" | "page";
+  /** Sampled pages whose product photos we could identify. */
+  scopedPages: number;
+  /** Images that are not product photos: banners, promo tiles, collection cards. Not in breakdown. */
+  pageChrome: number;
+  /**
+   * Of `pageChrome`, how many have no alt text at all. Logos, icons and badges
+   * are dropped before counting, so what remains is real page content — the
+   * kind a screen reader announces and image search indexes. It lives in the
+   * theme, not on a product record, so the fix is in the theme editor.
+   */
+  pageChromeMissing: number;
   breakdown: {
-    missing: number;
+    /** No alt attribute at all. */
+    absent: number;
+    /** alt="" present but empty. */
+    empty: number;
+    /** Stored alt exists on the product record, rendered alt does not. */
+    dropped: number;
     autofilled: number;
+    /** Same alt reused across different images on one page. */
+    duplicate: number;
+    /** Alt is a machine name (IMG_2041.jpg) — nothing a screen reader can use. */
+    filename: number;
     tooShort: number;
     ok: number;
-    /** Total image elements counted across sampled pages. */
+    /** absent + empty + dropped — the headline "nothing usable" figure. */
+    missing: number;
+    /** Total product photos counted across sampled pages. */
     total: number;
+  };
+  /**
+   * Split of the images we could attribute, by who renders them. A merchant
+   * who sees "180 missing, 150 of them theme" knows to fix one snippet; the
+   * same 180 split across three apps is three support tickets.
+   */
+  ownerBreakdown: {
+    theme: number;
+    app: number;
+    unknown: number;
   };
   examples: ScanExample[];
   /** True when we hit a cap or a timeout; the report says so plainly. */
   partial: boolean;
+  /**
+   * True when Shopify throttled at least one request during the scan. Kept
+   * apart from `partial` because the two mean different things to the owner:
+   * a throttle is "wait a minute and rescan", a timeout is "your pages are
+   * slow". Folding both into "some pages couldn't be loaded" makes a
+   * throttled store look like a broken one.
+   */
+  rateLimited: boolean;
   /** Human-readable caveats rendered under the report. */
   notes: string[];
   scannedAt: string;
@@ -111,7 +198,10 @@ export type ScanFailure = {
     | "unreachable"
     | "not_shopify"
     | "no_products"
-    | "ratelimited";
+    | "feed_unavailable"
+    | "ratelimited"
+    /** The caller, not the store, has used up its hourly scans. */
+    | "scan_limit";
   message: string;
 };
 
@@ -329,6 +419,44 @@ type JsonFeedResult =
   | { status: "ratelimited" }
   | { status: "unavailable" };
 
+/**
+ * Shopify throttles two ways: a 429, and a 200 whose entire body is the plain
+ * string "local_rate_limited". The second has no status code to check, so a
+ * caller that only looks at `status` reads it as an empty page or a missing
+ * feed — which is exactly the wrong thing to tell the owner.
+ */
+export function isRateLimitBody(body: string): boolean {
+  const t = body.trim();
+  return t.length < 64 && t.startsWith("local_rate_limited");
+}
+
+/**
+ * Whether a page's markup points at Shopify. Used only when /products.json
+ * didn't answer: a sitemap is not evidence of platform, because any store can
+ * expose /products/ URLs, and auditing those pages would produce a confident
+ * report about a catalogue we can't reason about.
+ */
+export function hasShopifyMarkers(html: string): boolean {
+  return /cdn\.shopify\.com|shopify-section|myshopify\.com|\/cdn\/shop\/|Shopify\.theme/i.test(
+    html,
+  );
+}
+
+/**
+ * Reads the homepage and decides whether the store is Shopify. "unknown" is a
+ * real answer — the page may have timed out or been throttled — and callers
+ * must not turn it into a "not Shopify" verdict.
+ */
+async function detectShopify(
+  domain: string,
+  budgetEnd: number,
+): Promise<"yes" | "no" | "unknown"> {
+  const res = await timedFetch(`https://${domain}/`, budgetEnd);
+  if (!res || !res.ok) return "unknown";
+  if (isRateLimitBody(res.body)) return "unknown";
+  return hasShopifyMarkers(res.body) ? "yes" : "no";
+}
+
 async function readProductsJson(
   domain: string,
   budgetEnd: number,
@@ -350,6 +478,9 @@ async function readProductsJson(
   // would be actively misleading.
   if (res.status === 429) return { status: "ratelimited" };
   if (!res.ok) return { status: "unavailable" };
+  // The 200-with-plain-text throttle would otherwise fail the parse below and
+  // be reported as "no public feed", sending the owner to fix nothing.
+  if (isRateLimitBody(res.body)) return { status: "ratelimited" };
 
   let body: { products?: JsonProduct[] } | null = null;
   try {
@@ -370,19 +501,191 @@ async function readProductsJson(
 /* Product page parsing                                                */
 /* ------------------------------------------------------------------ */
 
-type PageAltStats = {
+/** One tally of images by issue. Used twice per page: product photos, and the rest. */
+export type AltTally = {
   total: number;
-  missing: number;
+  absent: number;
+  empty: number;
+  dropped: number;
   autofilled: number;
+  duplicate: number;
+  /** Alt is a machine name — replace it, don't extend it. */
+  filename: number;
   tooShort: number;
   ok: number;
+  /** absent + empty + dropped. */
+  missing: number;
+};
+
+type PageAltStats = {
+  total: number;
+  absent: number;
+  empty: number;
+  dropped: number;
+  autofilled: number;
+  duplicate: number;
+  filename: number;
+  tooShort: number;
+  ok: number;
+  /** absent + empty + dropped, kept precomputed so the aggregator can't drift. */
+  missing: number;
+  byOwner: { theme: number; app: number; unknown: number };
   sampleAlt: string | null;
   /** Worst issue found on the page, used to pick report examples. */
   worst: AltIssue;
+  /** Owner of the image that produced `worst`. */
+  worstOwner: ImageOwner;
+  /**
+   * The alt of the image that produced `worst` — not the first alt on the page.
+   * An example that quotes an unrelated image's alt reads as a bug to the one
+   * person who checks it, which is the only person who matters.
+   */
+  worstAlt: string | null;
+  /**
+   * The same tally, restricted to product photos. This is what the report
+   * leads with: a merchant reading "44 images have no alt text" opens the page,
+   * sees banners, and stops believing the number. Product photos are the part
+   * they can actually act on.
+   */
+  product: AltTally;
+  /** Images on the page that were not product photos. */
+  otherTotal: number;
+  /** Of `otherTotal`, how many carry no alt text at all. */
+  otherMissing: number;
+  /**
+   * "page" when no product photo could be identified on this page — the
+   * gallery container wasn't recognisable and the product record was
+   * unreachable. The caller must not present product-only numbers then.
+   */
+  scope: "product" | "page";
 };
 
 /** Images that are decoration, not content. Excluded from the audit. */
 const DECORATIVE_RE = /(logo|icon|sprite|avatar|badge|payment|flag|spinner|placeholder)/i;
+
+/**
+ * Markup fingerprints of image-rendering apps. Matched against the <img> tag's
+ * own class/id first, because a widget almost always tags its own markup.
+ * Kept lowercase; the tag is lowercased before matching.
+ */
+const APP_FINGERPRINT_RE =
+  /(jdgm|judge-?me|yotpo|stamped|okendo|loox|growave|vitals|rebuy|klaviyo|social-?proof|foursixty|instafeed|swym|searchanise|algolia|globo|bold-?apps|shopify-block|shopify-app-block|data-shopify-editor-block)/i;
+
+/**
+ * Looks like a machine name rather than a description: a filename with an
+ * image extension, a camera/download/OS prefix plus a counter, a bare number, a
+ * hash, or a default name from a non-Latin camera app. These pass a length test
+ * (IMG_20261201_001.jpg is 21 characters) while telling a screen reader
+ * nothing, so they have to be caught by shape.
+ *
+ * 2026-12-18: six shapes raised in a community thread were slipping through —
+ * `image (3)`, a bare `download`, `SKU_01`, `WhatsApp Image ...` without an
+ * extension, `hero-1`, and non-Latin defaults. Splitting the anchored rule from
+ * the loose one fixed them without catching real descriptions that merely begin
+ * with the same words.
+ */
+const FILENAME_RE = /\.(jpe?g|png|webp|gif|heic|heif|avif|bmp|tiff?|svg)$/i;
+// Anchored: the whole alt is a machine word, optionally followed by a counter in
+// any of the forms the operating systems produce — `Untitled-1`, `photo (2)`,
+// a bare `download`, `SKU_01`, `hero-1`. Anchoring to the end is what keeps a
+// real description that merely opens with one of these words ("Product photo of
+// a linen shirt on a hanger") out of the list.
+const FILE_PREFIX_RE =
+  /^(img|image|photo|pic|pics|picture|dsc|dscn|dscf|pxl|screenshot|screen[ _-]?shot|sku|untitled|download|file|asset|media|product|default|hero|thumbnail|unnamed|banner|alt)(?:[\s_-]*\d[\d\s_.:-]*|[\s_(-]*\(\d+\))?$/i;
+// Not anchored: these prefixes never open a real description, so a digit
+// anywhere after them is enough. Covers `Screenshot 2024-01-01 at 10.30.45` and
+// `WhatsApp Image 2024-01-01 at 10.30.45`, which carry a full date and time.
+const FILE_PREFIX_LOOSE_RE =
+  /^(img|dsc|dscn|dscf|pxl|screenshot|screen[ _-]?shot|whatsapp[\s_-]*image|wechat[\s_-]*img)[\s_-]*\d/i;
+// `Product photo` / `Product image` as the entire alt. Anchored so the same
+// words opening a real description stay clean.
+const PRODUCT_PAIRED_RE = /^product[\s_-]+(image|photo)$/i;
+// Default names from non-Latin camera apps. A vocabulary can never be complete
+// here — these are the four that show up in practice.
+const NATIVE_PREFIX_RE = /^(微信图片|微信截图|スクリーンショット|스크린샷)/i;
+const BARE_NUMBER_RE = /^[\s\d\-_.:/()]+$/;
+const HASH_RE = /^[a-f0-9]{16,}$/i;
+
+/**
+ * Normalises an image URL to a key that survives the round trip between
+ * /products.json, /products/{handle}.js and the rendered page. The three
+ * sources disagree on host, query string and the size suffix Shopify injects
+ * into CDN filenames, so all of that is stripped before comparison.
+ */
+function normalizeImageKey(raw: string): string {
+  if (!raw) return "";
+  let p = raw.trim();
+  p = p.replace(/^(?:https?:)?\/\/[^/]+/i, "");
+  p = p.replace(/[?#].*$/, "");
+  p = p.replace(/_\d+x\d*(?=\.[a-z]{2,5}$)/i, "");
+  p = p.replace(
+    /_(pico|icon|thumb|small|compact|medium|large|grande|1024x1024|2048x2048|master)(?=\.[a-z]{2,5}$)/i,
+    "",
+  );
+  // Shopify serves the same file under two path shapes depending on era:
+  // /s/files/... (classic) and /cdn/shop/files/... (current). Flattening both
+  // to /files/... is what lets a page URL match a record URL at all.
+  p = p.replace(/^\/cdn\/shop\//i, "/");
+  p = p.replace(/^\/s\//i, "/");
+  return p.toLowerCase();
+}
+
+/**
+ * Reads /products/{handle}.js and returns image key -> stored alt.
+ *
+ * `media[]` is the array that carries alt text; `images[]` is bare URL strings
+ * with no alt at all, which is why the scanner never trusted /products.json for
+ * this. A null value here means "the record genuinely has no alt", which is a
+ * different diagnosis from "we couldn't read the record" — hence the null
+ * return for a parse failure.
+ */
+function parseStoredAltMap(body: string): Map<string, string | null> | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const product = parsed as {
+    media?: Array<{ src?: unknown; alt?: unknown }>;
+    featured_image?: unknown;
+  };
+
+  const map = new Map<string, string | null>();
+  const media = Array.isArray(product.media) ? product.media : [];
+  for (const m of media) {
+    if (!m || typeof m !== "object") continue;
+    const src = typeof m.src === "string" ? m.src : "";
+    const key = normalizeImageKey(src);
+    if (!key) continue;
+    const alt = typeof m.alt === "string" ? m.alt : null;
+    if (!map.has(key)) map.set(key, alt);
+  }
+  return map;
+}
+
+/**
+ * Attributes an <img> to the theme or an app. Two signals only, both cheap and
+ * both from the markup itself: the tag's own class/id, and a Shopify block
+ * marker immediately before it. Anything unrecognised is called "theme",
+ * because on a product page the theme renders the overwhelming majority of
+ * images — guessing "app" there would send owners to the wrong support desk.
+ */
+function classifyOwner(tag: string, preceding: string): ImageOwner {
+  const lower = tag.toLowerCase();
+  if (APP_FINGERPRINT_RE.test(lower)) return "app";
+
+  // A widget wraps its markup in <div id="shopify-block-...">. Look back a short
+  // window for that marker, but stop at the previous section close so an app
+  // block earlier in the page can't claim images that belong to the theme.
+  const window = preceding.slice(-600);
+  const lastSectionClose = window.lastIndexOf("</section>");
+  const tail = lastSectionClose >= 0 ? window.slice(lastSectionClose) : window;
+  if (/shopify-block|shopify-app-block/i.test(tail)) return "app";
+
+  return "theme";
+}
 
 /** Decodes the handful of entities that show up inside alt attributes. */
 function decodeEntities(s: string): string {
@@ -396,15 +699,26 @@ function decodeEntities(s: string): string {
     .replace(/&nbsp;/g, " ");
 }
 
-function classifyAlt(alt: string | null, title: string): AltIssue {
-  if (alt === null) return "missing";
-  const a = alt.trim();
-  if (!a) return "missing";
+function classifyAlt(
+  alt: string | null,
+  ctx: { title: string; storedAlt?: string | null },
+): AltIssue {
+  // A stored value that never reached the page is the one diagnosis a merchant
+  // cannot act on alone, so it outranks everything else. Checked first because
+  // it also decides how "no alt" should be labelled below.
+  const hasStored =
+    typeof ctx.storedAlt === "string" && ctx.storedAlt.trim().length > 0;
 
-  // Title match is checked before length on purpose. Many product titles are
-  // short ("Mug", "Linen Shirt"), so a title-copied alt would otherwise be
-  // misfiled as "too short". "Auto-filled from the title" is the more useful
-  // diagnosis: it tells the owner exactly what happened and how to fix it.
+  if (alt === null) return hasStored ? "dropped" : "absent";
+
+  const a = alt.trim();
+  if (!a) return hasStored ? "dropped" : "empty";
+
+  // Title match is checked before length and before the shape test on purpose.
+  // Many product titles are short ("Mug", "Linen Shirt"), so a title-copied alt
+  // would otherwise be misfiled as "too short". "Auto-filled from the title" is
+  // the more useful diagnosis: it tells the owner exactly what happened.
+  const title = ctx.title;
   if (title) {
     const norm = (x: string) => x.toLowerCase().replace(/\s+/g, " ").trim();
     const na = norm(a);
@@ -414,6 +728,22 @@ function classifyAlt(alt: string | null, title: string): AltIssue {
     if (na.startsWith(nt) && a.length <= title.length + 12) {
       return "autofilled";
     }
+  }
+
+  // Shape before length. A filename is usually long enough to pass a character
+  // count while telling a screen reader nothing, so length alone under-reports.
+  // These return "filename" rather than "too_short" because the fix differs:
+  // a machine name is deleted and rewritten, a short phrase is completed.
+  if (
+    FILENAME_RE.test(a) ||
+    FILE_PREFIX_RE.test(a) ||
+    FILE_PREFIX_LOOSE_RE.test(a) ||
+    PRODUCT_PAIRED_RE.test(a) ||
+    NATIVE_PREFIX_RE.test(a) ||
+    BARE_NUMBER_RE.test(a) ||
+    HASH_RE.test(a)
+  ) {
+    return "filename";
   }
 
   if (a.length < 15) return "too_short";
@@ -428,15 +758,72 @@ function classifyAlt(alt: string | null, title: string): AltIssue {
  * dependency for no accuracy gain. The pattern tolerates attribute order,
  * single/double quotes and self-closing tags.
  */
-export function auditProductHtml(html: string, productTitle: string): PageAltStats {
+/**
+ * Product photos are identified by three signals, strongest first:
+ *
+ *   1. the image key appears in the product record's media list
+ *   2. the <img> carries data-media-id, which Shopify's own media markup sets
+ *   3. the nearest unclosed container before it is a product gallery
+ *
+ * Deliberately not using the URL path: on current Shopify stores every file —
+ * product photo or promo banner — sits under /s/files/1/<shop>/files/, so the
+ * path says nothing. Verified against two stores before writing this.
+ */
+const PRODUCT_MEDIA_ATTR_RE = /\bdata-media-?id\s*=/i;
+const PRODUCT_CONTAINER_RE =
+  /(product[-_]?(gallery|media|image|photo|slider|thumbnail)|featured[-_]?(image|media|product)|main[-_]?product[-_]?image|product__media|product-single__photo|product-image-container|product__photo)/i;
+
+function isProductPhoto(tag: string, preceding: string): boolean {
+  if (PRODUCT_MEDIA_ATTR_RE.test(tag)) return true;
+  // Cut at the last container close, so a banner that merely follows the
+  // gallery on the page doesn't inherit the gallery's class.
+  const window = preceding.slice(-1200);
+  const lastClose = Math.max(
+    window.lastIndexOf("</div>"),
+    window.lastIndexOf("</section>"),
+    window.lastIndexOf("</li>"),
+    window.lastIndexOf("</ul>"),
+  );
+  const tail = lastClose >= 0 ? window.slice(lastClose) : window;
+  return PRODUCT_CONTAINER_RE.test(tail);
+}
+
+export function auditProductHtml(
+  html: string,
+  productTitle: string,
+  storedAltByImage: Map<string, string | null> | null = null,
+): PageAltStats {
   const stats: PageAltStats = {
     total: 0,
-    missing: 0,
+    absent: 0,
+    empty: 0,
+    dropped: 0,
     autofilled: 0,
+    duplicate: 0,
+    filename: 0,
     tooShort: 0,
     ok: 0,
+    missing: 0,
+    byOwner: { theme: 0, app: 0, unknown: 0 },
     sampleAlt: null,
     worst: "ok",
+    worstOwner: "unknown",
+    worstAlt: null,
+    product: {
+      total: 0,
+      absent: 0,
+      empty: 0,
+      dropped: 0,
+      autofilled: 0,
+      duplicate: 0,
+      filename: 0,
+      tooShort: 0,
+      ok: 0,
+      missing: 0,
+    },
+    otherTotal: 0,
+    otherMissing: 0,
+    scope: "page",
   };
 
   const imgRe = /<img\b[^>]*>/gi;
@@ -451,17 +838,36 @@ export function auditProductHtml(html: string, productTitle: string): PageAltSta
     /(placeholder|blank\.(?:gif|png|svg)|spacer|transparent\.(?:gif|png)|1x1|pixel\.(?:gif|png))/i;
 
   const rank: Record<AltIssue, number> = {
-    missing: 3,
-    autofilled: 2,
+    dropped: 7,
+    absent: 6,
+    empty: 5,
+    autofilled: 4,
+    // A machine name carries no information at all, so it outranks a repeated
+    // alt: the duplicate at least describes one image correctly.
+    filename: 3,
+    duplicate: 2,
     too_short: 1,
     ok: 0,
   };
 
-  const matches = html.match(imgRe) ?? [];
-
   const pick = (m: RegExpMatchArray | null) => (m ? (m[1] ?? m[2] ?? "") : "");
 
-  for (const tag of matches) {
+  type Candidate = {
+    key: string;
+    alt: string | null;
+    owner: ImageOwner;
+    /** Product photo rather than page chrome. Decides which tally it lands in. */
+    isProduct: boolean;
+  };
+  const candidates: Candidate[] = [];
+  const seenKeys = new Set<string>();
+
+  // Two passes instead of one: the duplicate check needs every alt on the page
+  // before any single image can be judged, so the first pass only collects.
+  for (const m of html.matchAll(imgRe)) {
+    const tag = m[0];
+    const at = m.index ?? 0;
+
     const srcRaw = pick(tag.match(srcRe));
     const dataSrc = pick(tag.match(dataSrcRe));
     const srcset = pick(tag.match(srcsetRe));
@@ -485,38 +891,128 @@ export function auditProductHtml(html: string, productTitle: string): PageAltSta
       continue;
     }
 
-    stats.total += 1;
+    // Slider themes clone their slides: the same file ships twice, once hidden.
+    // Counting it twice inflates both the image total and the duplicate signal.
+    const key = normalizeImageKey(src);
+    if (key && seenKeys.has(key)) continue;
+    if (key) seenKeys.add(key);
 
     const altM = tag.match(altRe);
-    let alt: string | null;
-    if (!altM) {
-      alt = null;
-    } else {
-      alt = decodeEntities(altM[1] ?? altM[2] ?? "");
-    }
+    const alt = altM ? decodeEntities(altM[1] ?? altM[2] ?? "") : null;
 
-    if (stats.sampleAlt === null && alt && alt.trim()) {
-      stats.sampleAlt = alt.trim().slice(0, 120);
-    }
-
-    const issue = classifyAlt(alt, productTitle);
-    switch (issue) {
-      case "missing":
-        stats.missing += 1;
-        break;
-      case "autofilled":
-        stats.autofilled += 1;
-        break;
-      case "too_short":
-        stats.tooShort += 1;
-        break;
-      default:
-        stats.ok += 1;
-    }
-
-    if (rank[issue] > rank[stats.worst]) stats.worst = issue;
+    // A key present in the product record is the hardest possible signal: the
+    // store itself says this file is a product image.
+    const hasRecord = !!key && !!storedAltByImage && storedAltByImage.has(key);
+    candidates.push({
+      key,
+      alt,
+      owner: classifyOwner(tag, html.slice(0, at)),
+      isProduct: hasRecord || isProductPhoto(tag, html.slice(0, at)),
+    });
   }
 
+  // Same alt on two different images means at most one of them is described.
+  const altCounts = new Map<string, number>();
+  const normAlt = (v: string | null) =>
+    v ? v.trim().toLowerCase().replace(/\s+/g, " ") : "";
+  for (const c of candidates) {
+    const n = normAlt(c.alt);
+    if (!n) continue;
+    altCounts.set(n, (altCounts.get(n) ?? 0) + 1);
+  }
+
+  const bumpTally = (t: AltTally, issue: AltIssue) => {
+    t.total += 1;
+    switch (issue) {
+      case "absent":
+        t.absent += 1;
+        break;
+      case "empty":
+        t.empty += 1;
+        break;
+      case "dropped":
+        t.dropped += 1;
+        break;
+      case "autofilled":
+        t.autofilled += 1;
+        break;
+      case "duplicate":
+        t.duplicate += 1;
+        break;
+      case "filename":
+        t.filename += 1;
+        break;
+      case "too_short":
+        t.tooShort += 1;
+        break;
+      default:
+        t.ok += 1;
+    }
+    t.missing = t.absent + t.empty + t.dropped;
+  };
+
+  const anyProduct = candidates.some((c) => c.isProduct);
+  const firstProduct = candidates.find((c) => c.isProduct);
+  if (firstProduct) stats.worstOwner = firstProduct.owner;
+  else if (candidates.length > 0) stats.worstOwner = candidates[0].owner;
+
+  for (const c of candidates) {
+    // The owner breakdown explains the headline numbers, so it follows the
+    // same scope as them: product photos only.
+    if (c.isProduct) {
+      stats.byOwner[c.owner] += 1;
+    } else {
+      stats.otherTotal += 1;
+      // Logos, icons, badges and payment marks never reach this point — they
+      // are filtered out before counting. Everything left is page content:
+      // banners, promo tiles, collection cards. Count the ones with no alt so
+      // the report can name a real gap instead of calling the lot decoration.
+      if (c.alt === null || !c.alt.trim()) stats.otherMissing += 1;
+    }
+
+    if (stats.sampleAlt === null && c.alt && c.alt.trim()) {
+      stats.sampleAlt = c.alt.trim().slice(0, 120);
+    }
+
+    // A missing key means we have no stored record for this image, so "dropped"
+    // is unknowable here and the image falls back to absent/empty. That is the
+    // honest answer when /products/{handle}.js didn't come back.
+    const storedAlt =
+      storedAltByImage && c.key ? (storedAltByImage.get(c.key) ?? null) : null;
+
+    let issue = classifyAlt(c.alt, { title: productTitle, storedAlt });
+
+    // Only a passing or merely-short alt gets upgraded to "duplicate". A title
+    // copy, an empty value or a dropped value is already a more precise
+    // diagnosis and shouldn't be masked by the repetition signal.
+    if (issue === "ok" || issue === "too_short") {
+      const n = normAlt(c.alt);
+      if (n && (altCounts.get(n) ?? 0) > 1) issue = "duplicate";
+    }
+
+    bumpTally(stats, issue);
+    if (c.isProduct) bumpTally(stats.product, issue);
+
+    // The example a merchant reads should be a product photo. Page chrome is
+    // already out of the headline numbers, so letting a banner win "worst"
+    // would put a promo strip in the report.
+    if ((c.isProduct || !anyProduct) && rank[issue] > rank[stats.worst]) {
+      stats.worst = issue;
+      stats.worstOwner = c.owner;
+      // For a dropped image the interesting text is the one that never
+      // rendered, so fall back to the stored value rather than to nothing.
+      const shownAlt =
+        c.alt && c.alt.trim()
+          ? c.alt.trim()
+          : storedAlt && storedAlt.trim()
+            ? storedAlt.trim()
+            : null;
+      stats.worstAlt = shownAlt ? shownAlt.slice(0, 120) : null;
+    }
+  }
+
+  stats.missing = stats.absent + stats.empty + stats.dropped;
+  stats.scope = stats.product.total > 0 ? "product" : "page";
   return stats;
 }
 
@@ -529,7 +1025,13 @@ async function samplePages(
   products: JsonProduct[],
   budgetEnd: number,
 ): Promise<{
-  pages: Array<{ handle: string; title: string; stats: PageAltStats }>;
+  pages: Array<{
+    handle: string;
+    title: string;
+    stats: PageAltStats;
+    /** True when /products/{handle}.js was read, so "dropped" was checkable. */
+    recordRead: boolean;
+  }>;
   partial: boolean;
   rateLimited: boolean;
 }> {
@@ -538,7 +1040,13 @@ async function samplePages(
     .slice(0, MAX_SAMPLED_PAGES)
     .map((p) => ({ handle: p.handle as string, title: (p.title ?? "").trim() }));
 
-  const out: Array<{ handle: string; title: string; stats: PageAltStats }> = [];
+  const out: Array<{
+    handle: string;
+    title: string;
+    stats: PageAltStats;
+    /** True when /products/{handle}.js was read, so "dropped" was checkable. */
+    recordRead: boolean;
+  }> = [];
   let partial = false;
   let rateLimited = false;
 
@@ -550,18 +1058,44 @@ async function samplePages(
     const batch = targets.slice(i, i + SAMPLE_CONCURRENCY);
     const results = await Promise.all(
       batch.map(async (t) => {
-        const res = await timedFetch(
-          `https://${domain}/products/${encodeURIComponent(t.handle)}`,
-          budgetEnd,
-        );
-        if (!res) return null;
-        if (res.status === 429) {
+        const pageUrl = `https://${domain}/products/${encodeURIComponent(t.handle)}`;
+        const recordUrl = `https://${domain}/products/${encodeURIComponent(t.handle)}.js`;
+
+        // The rendered page and its .js record go out together. Sequentially
+        // they would double the wall-clock time of every scan; fired in
+        // parallel the extra cost is one same-origin request per sampled page,
+        // which is why the budget above didn't need to move.
+        //
+        // The .js record is the only place the STORED alt text is readable —
+        // /products.json returns alt: null even when the field is filled in.
+        // Without it, "the merchant wrote alt text and the theme dropped it"
+        // is indistinguishable from "the merchant never wrote any".
+        const res = await timedFetch(pageUrl, budgetEnd);
+        if (res && (res.status === 429 || isRateLimitBody(res.body))) rateLimited = true;
+        if (!res || !res.ok) return null;
+        // A throttled body is 200 and would otherwise be audited as HTML,
+        // counting as a page with zero images.
+        if (isRateLimitBody(res.body)) return null;
+
+        // Fired only after the page came back: a page we couldn't read needs no
+        // record, and holding the record to one round trip keeps the number of
+        // simultaneous connections identical to what it was before this check
+        // existed. Going parallel here pushed a sampled batch over the budget
+        // and cost pages — coverage is worth more than one RTT.
+        const recordRes = await timedFetch(recordUrl, budgetEnd);
+        if (recordRes && (recordRes.status === 429 || isRateLimitBody(recordRes.body))) {
           rateLimited = true;
-          return null;
         }
-        if (!res.ok) return null;
-        const html = res.body;
-        return { handle: t.handle, title: t.title, stats: auditProductHtml(html, t.title) };
+
+        const stored =
+          recordRes && recordRes.ok ? parseStoredAltMap(recordRes.body) : null;
+
+        return {
+          handle: t.handle,
+          title: t.title,
+          stats: auditProductHtml(res.body, t.title, stored),
+          recordRead: stored !== null,
+        };
       }),
     );
     for (const r of results) {
@@ -573,6 +1107,21 @@ async function samplePages(
   }
 
   return { pages: out, partial, rateLimited };
+}
+
+/**
+ * True when a scan of this domain would be served from the in-memory cache.
+ *
+ * The throttle in scanner-limit.server.ts uses this so that re-opening a
+ * report — or refreshing it — costs the visitor nothing. Only a request that
+ * would actually go out to a store counts against the hourly allowance, which
+ * is also the only kind that could be aimed at a list of shops.
+ */
+export function hasCachedReport(rawDomain: string): boolean {
+  const domain = normalizeDomain(rawDomain);
+  if (!domain) return false;
+  const cached = cache.get(domain);
+  return !!cached && Date.now() - cached.at < CACHE_TTL_MS;
 }
 
 /**
@@ -636,6 +1185,8 @@ export async function runScan(rawDomain: string): Promise<ScanResult> {
   let products: JsonProduct[] = [];
   let productsCapped = false;
   let rateLimited = false;
+  /** Set only when we had to ask. A successful /products.json already proves it. */
+  let shopifySignal: "yes" | "no" | "unknown" | null = null;
 
   if (!robots.disallowProductJson) {
     const feed = await readProductsJson(domain, budgetEnd);
@@ -647,10 +1198,23 @@ export async function runScan(rawDomain: string): Promise<ScanResult> {
     }
   }
 
+  // Asked here rather than at the sitemap stage: by then the budget is usually
+  // spent, the homepage request returns nothing, and "unknown" would be
+  // reported as a slow store instead of the verdict it actually is.
+  if (products.length === 0 && !robots.disallowProductPages) {
+    shopifySignal = await detectShopify(domain, budgetEnd);
+  }
+
   const notes: string[] = [];
 
   // Step 3 — sample rendered product pages, which is where the truth lives.
-  let pages: Array<{ handle: string; title: string; stats: PageAltStats }> = [];
+  let pages: Array<{
+    handle: string;
+    title: string;
+    stats: PageAltStats;
+    /** True when /products/{handle}.js was read, so "dropped" was checkable. */
+    recordRead: boolean;
+  }> = [];
   let partial = false;
 
   if (!robots.disallowProductPages && products.length > 0) {
@@ -662,14 +1226,22 @@ export async function runScan(rawDomain: string): Promise<ScanResult> {
 
   // Fallback: no products.json (blocked, disabled or throttled) — try the
   // sitemap so the scan still produces something instead of a dead end.
-  if (pages.length === 0 && !robots.disallowProductPages) {
-    const sitemapPages = await sampleFromSitemap(domain, budgetEnd);
-    if (sitemapPages.length > 0) {
-      pages = sitemapPages;
-      partial = true;
-      notes.push(
-        "This store's public product feed wasn't available, so the audit used its sitemap instead. Coverage is smaller but the ratio still holds.",
-      );
+  //
+  // A sitemap is not evidence of platform: any store can expose /products/
+  // URLs. Auditing them without checking would hand a confident-looking report
+  // to someone who isn't even on Shopify, so the storefront is identified
+  // first and the fallback only runs when the answer is yes.
+  if (pages.length === 0 && !robots.disallowProductPages && products.length === 0) {
+    if (shopifySignal === "yes") {
+      const sitemap = await sampleFromSitemap(domain, budgetEnd);
+      rateLimited = rateLimited || sitemap.rateLimited;
+      if (sitemap.pages.length > 0) {
+        pages = sitemap.pages;
+        partial = true;
+        notes.push(
+          "This store's public product feed wasn't available, so the audit used its sitemap instead. Coverage is smaller but the ratio still holds.",
+        );
+      }
     }
   }
 
@@ -684,34 +1256,84 @@ export async function runScan(rawDomain: string): Promise<ScanResult> {
           "Shopify is temporarily rate-limiting automated requests to this store (HTTP 429). This isn't a problem with your store — wait a minute and try again.",
       };
     }
+    if (products.length === 0 && shopifySignal === "yes") {
+      return {
+        ok: false,
+        reason: "feed_unavailable",
+        message:
+          "This store doesn't allow automated visitors to read its product pages, so there's nothing here we can measure. That's a deliberate store setting rather than a problem with your address — and it's exactly why the app exists: with your permission it reads your products through Shopify's own API, which storefront blocking never touches.",
+      };
+    }
+    if (products.length === 0 && shopifySignal === "unknown") {
+      return {
+        ok: false,
+        reason: "unreachable",
+        message:
+          "We couldn't read this store's homepage or its product data in time. That's usually a slow or protected storefront rather than a wrong address — try again in a minute. If it keeps happening, the app takes a different route: with your permission it reads your products through Shopify's own API instead of your public pages.",
+      };
+    }
     if (products.length === 0) {
       return {
         ok: false,
         reason: "not_shopify",
         message:
-          "We couldn't read product data from that address. It may not be a Shopify store, or it may have disabled its public product feed.",
+          "That address doesn't look like a Shopify store — nothing on the homepage points at Shopify, and there's no public product feed. This scanner only reads Shopify storefronts.",
       };
     }
     return {
       ok: false,
       reason: "unreachable",
       message:
-        "We found products but couldn't load any product pages to check their images. The store may be behind a firewall.",
+        "We found this store's products but couldn't load a single product page to check its images — the store is blocking automated visits to them. That's a store setting, not a fault in your catalogue. The app reads the same images through Shopify's own API instead, so it never hits this wall.",
     };
   }
 
   // Step 4 — aggregate.
+  //
+  // Two tallies, because the headline has to be product photos. When no page
+  // could be scoped, the product tally is empty and we fall back to the
+  // whole-page numbers rather than printing a report full of zeros.
+  const scopedPages = pages.filter((p) => p.stats.scope === "product").length;
+  const scope: "product" | "page" = scopedPages > 0 ? "product" : "page";
+
   const totals = pages.reduce(
     (acc, p) => {
-      acc.total += p.stats.total;
-      acc.missing += p.stats.missing;
-      acc.autofilled += p.stats.autofilled;
-      acc.tooShort += p.stats.tooShort;
-      acc.ok += p.stats.ok;
+      const t = scope === "page" ? p.stats : p.stats.product;
+      acc.total += t.total;
+      acc.absent += t.absent;
+      acc.empty += t.empty;
+      acc.dropped += t.dropped;
+      acc.autofilled += t.autofilled;
+      acc.duplicate += t.duplicate;
+      acc.filename += t.filename;
+      acc.tooShort += t.tooShort;
+      acc.ok += t.ok;
+      acc.theme += p.stats.byOwner.theme;
+      acc.app += p.stats.byOwner.app;
+      acc.unknown += p.stats.byOwner.unknown;
+      acc.pageChrome += p.stats.otherTotal;
+      acc.pageChromeMissing += p.stats.otherMissing;
       return acc;
     },
-    { total: 0, missing: 0, autofilled: 0, tooShort: 0, ok: 0 },
+    {
+      total: 0,
+      absent: 0,
+      empty: 0,
+      dropped: 0,
+      autofilled: 0,
+      duplicate: 0,
+      filename: 0,
+      tooShort: 0,
+      ok: 0,
+      theme: 0,
+      app: 0,
+      unknown: 0,
+      pageChrome: 0,
+      pageChromeMissing: 0,
+    },
   );
+
+  const missing = totals.absent + totals.empty + totals.dropped;
 
   const imagesFound = products.reduce(
     (n, p) => n + (Array.isArray(p.images) ? p.images.length : 0),
@@ -724,10 +1346,14 @@ export async function runScan(rawDomain: string): Promise<ScanResult> {
   // Examples: prefer the worst offenders, then a clean one for contrast.
   const sorted = [...pages].sort((a, b) => {
     const order: Record<AltIssue, number> = {
-      missing: 0,
-      autofilled: 1,
-      too_short: 2,
-      ok: 3,
+      dropped: 0,
+      absent: 1,
+      empty: 2,
+      autofilled: 3,
+      filename: 4,
+      duplicate: 5,
+      too_short: 6,
+      ok: 7,
     };
     return order[a.stats.worst] - order[b.stats.worst];
   });
@@ -736,7 +1362,8 @@ export async function runScan(rawDomain: string): Promise<ScanResult> {
     handle: p.handle,
     title: p.title,
     issue: p.stats.worst,
-    sampleAlt: p.stats.sampleAlt,
+    sampleAlt: p.stats.worstAlt ?? p.stats.sampleAlt,
+    owner: p.stats.worstOwner,
   }));
 
   const clean = sorted.find((p) => p.stats.worst === "ok" && p.stats.total > 0);
@@ -746,9 +1373,15 @@ export async function runScan(rawDomain: string): Promise<ScanResult> {
       title: clean.title,
       issue: "ok",
       sampleAlt: clean.stats.sampleAlt,
+      owner: clean.stats.worstOwner,
     });
   }
 
+  if (rateLimited) {
+    notes.push(
+      "Shopify throttled some of our requests to this store while the scan ran, so fewer pages were read than planned. That is a limit on automated traffic, not a problem with your store — scanning again in a minute usually gets further.",
+    );
+  }
   if (partial) {
     notes.push(
       "Some product pages couldn't be loaded in time, so the numbers are based on the pages we did read.",
@@ -759,9 +1392,40 @@ export async function runScan(rawDomain: string): Promise<ScanResult> {
       `This store has more than ${MAX_PRODUCTS} products. We read the first ${MAX_PRODUCTS} and sampled ${pages.length} product pages.`,
     );
   }
+  const recordsRead = pages.filter((p) => p.recordRead).length;
+
   notes.push(
-    "The coverage score is the share of sampled images whose alt text actually describes the image. Alt text copied from the product title, or shorter than 15 characters, doesn't count.",
+    scope === "product"
+      ? "The coverage score is the share of sampled product photos whose alt text actually describes the image. Missing, empty, dropped, title-copied, duplicated, file-name and too-short alt text all count against it."
+      : "The coverage score is the share of all sampled images whose alt text actually describes the image. Missing, empty, dropped, title-copied, duplicated, file-name and too-short alt text all count against it.",
   );
+  if (scope === "product") {
+    notes.push(
+      totals.pageChrome > 0
+        ? totals.pageChromeMissing > 0
+          ? `These numbers cover product photos only. The same pages also rendered ${totals.pageChrome} other images — banners, promo tiles, collection cards — and ${totals.pageChromeMissing} of them have no alt text at all. They belong to your theme rather than to a product record, so nothing here fills them in; the theme editor is where they get fixed.`
+          : `These numbers cover product photos only. The same pages also rendered ${totals.pageChrome} other images — banners, promo tiles, collection cards — and every one of them has alt text. They belong to your theme, not to a product record, so they stay out of the score.`
+        : "These numbers cover product photos only.",
+    );
+  } else {
+    notes.push(
+      "We couldn't tell which images on these pages are product photos, so the numbers count every image on the page. On a banner-heavy theme that overstates how many product images are missing alt text.",
+    );
+  }
+  if (totals.dropped > 0) {
+    notes.push(
+      `${totals.dropped} image${totals.dropped === 1 ? "" : "s"} have alt text saved on the product but none on the page. That's not an editing job — the theme or an app is discarding the value, and rewriting the alt text won't change anything until that's fixed.`,
+    );
+  }
+  if (recordsRead === 0) {
+    notes.push(
+      "We couldn't read this store's product records, so we can't tell you whether any alt text is being dropped between the admin and the page. Missing and empty alt text is still accurate.",
+    );
+  } else if (recordsRead < pages.length) {
+    notes.push(
+      `We could read product records for ${recordsRead} of ${pages.length} sampled pages, so the dropped-alt count is a partial picture.`,
+    );
+  }
   notes.push(
     "This is an automated sample of publicly accessible pages, not a guaranteed audit. Figures are indicative, not exact, and are not a promise of any SEO or ranking outcome.",
   );
@@ -773,15 +1437,30 @@ export async function runScan(rawDomain: string): Promise<ScanResult> {
     imagesFound,
     pagesSampled: pages.length,
     coverageScore,
+    scope,
+    scopedPages,
+    pageChrome: totals.pageChrome,
+    pageChromeMissing: totals.pageChromeMissing,
     breakdown: {
-      missing: totals.missing,
+      absent: totals.absent,
+      empty: totals.empty,
+      dropped: totals.dropped,
       autofilled: totals.autofilled,
+      duplicate: totals.duplicate,
+      filename: totals.filename,
       tooShort: totals.tooShort,
       ok: totals.ok,
+      missing,
       total: totals.total,
+    },
+    ownerBreakdown: {
+      theme: totals.theme,
+      app: totals.app,
+      unknown: totals.unknown,
     },
     examples,
     partial,
+    rateLimited,
     notes,
     scannedAt: new Date().toISOString(),
   };
@@ -804,12 +1483,29 @@ export async function runScan(rawDomain: string): Promise<ScanResult> {
 async function sampleFromSitemap(
   domain: string,
   budgetEnd: number,
-): Promise<Array<{ handle: string; title: string; stats: PageAltStats }>> {
-  const out: Array<{ handle: string; title: string; stats: PageAltStats }> = [];
+): Promise<{
+  pages: Array<{
+    handle: string;
+    title: string;
+    stats: PageAltStats;
+    /** True when /products/{handle}.js was read, so "dropped" was checkable. */
+    recordRead: boolean;
+  }>;
+  rateLimited: boolean;
+}> {
+  const out: Array<{
+    handle: string;
+    title: string;
+    stats: PageAltStats;
+    /** True when /products/{handle}.js was read, so "dropped" was checkable. */
+    recordRead: boolean;
+  }> = [];
+  let rateLimited = false;
 
   for (const path of ["/sitemap_products_1.xml", "/sitemap.xml"]) {
     if (Date.now() > budgetEnd) break;
     const res = await timedFetch(`https://${domain}${path}`, budgetEnd);
+    if (res && (res.status === 429 || isRateLimitBody(res.body))) rateLimited = true;
     if (!res || !res.ok) continue;
 
     const xml = res.body;
@@ -826,11 +1522,22 @@ async function sampleFromSitemap(
       const results = await Promise.all(
         batch.map(async (url) => {
           const r = await timedFetch(url, budgetEnd);
+          if (r && (r.status === 429 || isRateLimitBody(r.body))) rateLimited = true;
           if (!r || !r.ok) return null;
-          const html = await r.text();
+          if (isRateLimitBody(r.body)) return null;
+          // timedFetch already decoded the body; there is no .text() on it.
+          const html = r.body;
           const handle =
             url.replace(/[?#].*$/, "").split("/products/")[1]?.replace(/\/$/, "") ?? url;
-          return { handle, title: "", stats: auditProductHtml(html, "") };
+          // The sitemap path never reads a product record, so "dropped" cannot
+          // be detected here and the report must say so rather than print a
+          // confident zero.
+          return {
+            handle,
+            title: "",
+            stats: auditProductHtml(html, ""),
+            recordRead: false,
+          };
         }),
       );
       for (const r of results) if (r) out.push(r);
@@ -838,7 +1545,7 @@ async function sampleFromSitemap(
     if (out.length > 0) break;
   }
 
-  return out;
+  return { pages: out, rateLimited };
 }
 
 /** Exposed for the settings page footer / debugging. */
